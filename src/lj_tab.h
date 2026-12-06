@@ -52,6 +52,18 @@ static LJ_AINLINE Node *hashmask(const GCtab *t, uint32_t hash)
 
 #define hsize2hbits(s)	((s) ? ((s)==1 ? 1 : 1+lj_fls((uint32_t)((s)-1))) : 0)
 
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+ integers: int64_t cdata keys are compared by value, except in
+** internal tables, which need identity semantics (the constant table of
+** the parser). These are marked with an otherwise impossible colocation
+** value (separated array of size 0). Only for a new, non-colocated table.
+*/
+#define LJ_TAB_IDKEYS		((int8_t)-128)
+#define lj_tab_setidkeys(t) \
+  (lj_assertX((t)->colo == 0, "colocated table"), (t)->colo = LJ_TAB_IDKEYS)
+#define lj_tab_hasidkeys(t)	((t)->colo == LJ_TAB_IDKEYS)
+#endif
+
 LJ_FUNCA GCtab *lj_tab_new(lua_State *L, uint32_t asize, uint32_t hbits);
 LJ_FUNC GCtab *lj_tab_new_ah(lua_State *L, uint32_t a, uint32_t h);
 #if LJ_HASJIT

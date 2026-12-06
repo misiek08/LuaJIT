@@ -36,6 +36,7 @@ TREDEF(NYITMIX,	"NYI: mixed sparse/dense table")
 TREDEF(NYITBC,	"NYI: to-be-closed variable")
 TREDEF(NYIVARG,	"NYI: named vararg table")
 TREDEF(NYIENV,	"NYI: assignment to _ENV")
+TREDEF(NYITKEY,	"NYI: table key with 64 bit integer value")
 
 /* Recording C data operations. */
 TREDEF(NOCACHE,	"symbol not in cache")

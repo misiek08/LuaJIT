@@ -524,6 +524,13 @@ static int gc_mayclear(cTValue *o, int val)
       gc_mark_str(strV(o));  /* And need to be marked. */
       return 0;
     }
+#if LJ_55 && LJ_HASFFI
+    /* Neither can Lua 5.3+ integers (int64_t cdata). They have no refs. */
+    if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64) {
+      white2gray(gcV(o));
+      return 0;
+    }
+#endif
     if (iswhite(gcV(o)))
       return 1;  /* Object is about to be collected. */
     if (tvisudata(o) && val && isfinalized(udataV(o)))

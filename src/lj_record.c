@@ -1565,25 +1565,67 @@ static void rec_idx_abc(jit_State *J, TRef asizeref, TRef ikey, uint32_t asize)
   emitir(IRTGI(IR_ABC), asizeref, ikey);  /* Emit regular bounds check. */
 }
 
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+ integers: int64_t cdata keys are keyed by value, see lj_tab.c.
+** Returns the number key for a value with an exact number representation
+** and sets *nkeyv. Returns 0 for other cdata keys.
+*/
+static TRef rec_idx_cdkey(jit_State *J, TRef key, cTValue *keyv,
+			  TValue *nkeyv)
+{
+  GCcdata *cd = cdataV(keyv);
+  if (cd->ctypeid == CTID_INT64) {
+    int64_t v = *(int64_t *)cdataptr(cd), k = (int64_t)1 << 53;
+    TRef tr;
+    if (v > k || v < -k)  /* NYI: hash lookup by int64_t value. */
+      lj_trace_err(J, LJ_TRERR_NYITKEY);
+    tr = lj_crecord_loadiu64(J, key, keyv);  /* Specialize to int64_t. */
+    if (!tref_isk(tr)) {  /* Guard for the range of exact numbers. */
+      emitir(IRTG(IR_LE, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)k));
+      emitir(IRTG(IR_GE, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)-k));
+    }
+    setnumV(nkeyv, (lua_Number)v);
+    return emitir(IRTN(IR_CONV), tr, (IRT_NUM<<IRCONV_DSH)|IRT_I64);
+  } else if (!tref_isk(key)) {  /* Other cdata keys use identity. */
+    TRef trid = emitir(IRT(IR_FLOAD, IRT_U16), key, IRFL_CDATA_CTYPEID);
+    emitir(IRTG(IR_NE, IRT_INT), trid, lj_ir_kint(J, CTID_INT64));
+  }
+  return 0;
+}
+#endif
+
 /* Record indexed key lookup. */
 static TRef rec_idx_key(jit_State *J, RecordIndex *ix, IRRef *rbref,
 			IRType1 *rbguard)
 {
   TRef key;
+  cTValue *keyv = &ix->keyv;
   GCtab *t = tabV(&ix->tabv);
+#if LJ_55 && LJ_HASFFI
+  TValue nkeyv;
+#endif
   ix->oldv = lj_tab_get(J->L, t, &ix->keyv);  /* Lookup previous value. */
   *rbref = 0;
   rbguard->irt = 0;
 
   /* Integer keys are looked up in the array part first. */
   key = ix->key;
+#if LJ_55 && LJ_HASFFI
+  if (tref_iscdata(key)) {
+    TRef nkey = rec_idx_cdkey(J, key, &ix->keyv, &nkeyv);
+    if (nkey) {
+      key = nkey;
+      keyv = &nkeyv;
+    }
+  }
+#endif
   if (tref_isnumber(key)) {
     int32_t k;
-    if (tvisint(&ix->keyv)) {
-      k = intV(&ix->keyv);
+    if (tvisint(keyv)) {
+      k = intV(keyv);
     } else {
       int64_t i64;
-      if (!lj_num2int_check(numV(&ix->keyv), i64, k)) k = LJ_MAX_ASIZE;
+      if (!lj_num2int_check(numV(keyv), i64, k)) k = LJ_MAX_ASIZE;
     }
     if ((MSize)k < LJ_MAX_ASIZE) {  /* Potential array key? */
       TRef ikey = lj_opt_narrow_index(J, key);
@@ -1769,6 +1811,13 @@ TRef lj_record_idx(jit_State *J, RecordIndex *ix)
       lj_assertJ(!hasmm, "inconsistent metamethod handling");
       if (oldv == niltvg(J2G(J))) {  /* Need to insert a new key. */
 	TRef key = ix->key;
+#if LJ_55 && LJ_HASFFI
+	if (tref_iscdata(key)) {  /* Same number key as for the lookup. */
+	  TValue nkeyv;
+	  TRef nkey = rec_idx_cdkey(J, key, &ix->keyv, &nkeyv);
+	  if (nkey) key = nkey;
+	}
+#endif
 	if (tref_isinteger(key)) {  /* NEWREF needs a TValue as a key. */
 	  key = emitir(IRTN(IR_CONV), key, IRCONV_NUM_INT);
 	} else if (tref_isnum(key)) {

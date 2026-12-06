@@ -1999,6 +1999,9 @@ static void fs_init(LexState *ls, FuncState *fs)
   fs->varargname = NULL;
   fs->framesize = 1;  /* Minimum frame size. */
   fs->kt = lj_tab_new(L, 0, 0);
+#if LJ_55 && LJ_HASFFI
+  lj_tab_setidkeys(fs->kt);  /* Keep int64_t cdata constants apart. */
+#endif
   /* Anchor table of constants in stack to avoid being collected. */
   settabV(L, L->top, fs->kt);
   incr_top(L);
