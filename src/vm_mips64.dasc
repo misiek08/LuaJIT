@@ -1493,7 +1493,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  move NARGS8:RC, NARGS8:TMP0
   |   daddiu BASE, BASE, 24
   |  // Remember active hook before pcall.
-  |  srl TMP3, TMP3, HOOK_ACTIVE_SHIFT
+  |  srl TMP3, TMP1, HOOK_ACTIVE_SHIFT
   |   sd CARG2, 0(TMP2)			// Swap function and traceback.
   |  andi TMP3, TMP3, 1
   |   sd CARG1, 8(TMP2)

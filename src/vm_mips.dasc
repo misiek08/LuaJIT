@@ -1442,7 +1442,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  bne CARG4, AT, ->fff_fallback  // Traceback must be a function.
   |   addiu BASE, BASE, 16
   |  // Remember active hook before pcall.
-  |  srl TMP3, TMP3, HOOK_ACTIVE_SHIFT
+  |  srl TMP3, TMP1, HOOK_ACTIVE_SHIFT
   |   sw CARG3, LO(TMP2)	// Swap function and traceback.
   |   sw CARG4, HI(TMP2)
   |  andi TMP3, TMP3, 1
