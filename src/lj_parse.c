@@ -166,6 +166,7 @@ typedef struct FuncState {
   uint8_t framesize;		/* Fixed frame size. */
   uint8_t nuv;			/* Number of upvalues */
   uint8_t hastbc;		/* Has to-be-closed variables. */
+  GCstr *varargname;		/* Name of vararg table (or NULL). */
   VarIndex varmap[LJ_MAX_LOCVAR];  /* Map from register to variable idx. */
   VarIndex uvmap[LJ_MAX_UPVAL];	/* Map from upvalue to variable idx. */
   VarIndex uvtmp[LJ_MAX_UPVAL];	/* Temporary upvalue map. */
@@ -1920,6 +1921,7 @@ static void fs_init(LexState *ls, FuncState *fs)
   fs->bl = NULL;
   fs->flags = 0;
   fs->hastbc = 0;
+  fs->varargname = NULL;
   fs->framesize = 1;  /* Minimum frame size. */
   fs->kt = lj_tab_new(L, 0, 0);
   /* Anchor table of constants in stack to avoid being collected. */
@@ -2121,6 +2123,8 @@ static BCReg parse_params(LexState *ls, int needself,
       } else if (ls->tok == TK_dots) {
 	lj_lex_next(ls);
 	fs->flags |= PROTO_VARARG;
+	if (lex_isname(ls->tok))  /* Lua 5.5 named vararg table. */
+	  fs->varargname = lex_str(ls);
 	break;
       } else {
 	err_syntax(ls, LJ_ERR_XPARAM);
@@ -2147,6 +2151,17 @@ static void proto_begin(FuncState *fs, BCLine line, BCReg nparams)
   fs->bcbase = pfs->bcbase + pfs->pc;
   fs->bclim = pfs->bclim - pfs->pc;
   bcemit_AD(fs, BC_FUNCF, 0, 0);  /* Placeholder. */
+  if (fs->varargname) {  /* Create the named vararg table. */
+    LexState *ls = fs->ls;
+    BCReg reg = fs->nactvar;
+    MSize vidx = var_new(ls, 0, fs->varargname);
+    ls->vstack[vidx].info = VSTACK_RO;
+    bcreg_reserve(fs, 1);
+    /* See lj_meta_istype(). Slots never hold a prototype. */
+    bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TPROTO+1);
+    fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
+    var_add(ls, 1);
+  }
 }
 
 /* Finish a function prototype. */

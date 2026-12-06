@@ -607,6 +607,27 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
 void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 {
   L->top = curr_topL(L);
+  if (tp == ~LJ_TPROTO+1) {  /* ISTYPE proto: create named vararg table. */
+    TValue *frame = L->base-1, *o;
+    GCproto *pt = funcproto(curr_func(L));
+    int32_t i, n = 0;
+    GCtab *t;
+    if (frame_isvarg(frame)) {
+      o = frame_prevd(frame) + 1 + pt->numparams;
+      n = (int32_t)(frame - LJ_FR2 - o);
+      if (n < 0) n = 0;
+    }
+    t = lj_tab_new(L, (uint32_t)n+1, 1);
+    settabV(L, L->base + ra, t);  /* Anchor it first. */
+    if (n > 0) {
+      o = frame_prevd(frame) + 1 + pt->numparams;
+      for (i = 0; i < n; i++)
+	copyTV(L, lj_tab_setint(L, t, i+1), o+i);
+    }
+    setintV(lj_tab_setstr(L, t, lj_str_newlit(L, "n")), n);
+    lj_gc_check(L);
+    return;
+  }
   if (tp == ~LJ_TNIL+1) {  /* ISTYPE nil: to-be-closed variable or global. */
     TValue *o = L->base + ra;
     const BCIns *pc = cframe_pc(cframe_raw(L->cframe));
