@@ -1578,16 +1578,17 @@ static void fscope_end(FuncState *fs)
     ls->ghead = ls->vstack[ls->ghead].prev;  /* Drop global declarations. */
   fs->freereg = fs->nactvar;
   lj_assertFS(bl->nactvar == fs->nactvar, "bad regalloc");
-  if ((bl->flags & (FSCOPE_UPVAL|FSCOPE_NOCLOSE)) == FSCOPE_UPVAL)
-    bcemit_AJ(fs, BC_UCLO, bl->nactvar, 0);
   lj_assertFS((bl->flags & (FSCOPE_LOOP|FSCOPE_CONT)) != (FSCOPE_LOOP|FSCOPE_CONT), "dangling continue");
   if ((bl->flags & (FSCOPE_LOOP|FSCOPE_BREAK)) == (FSCOPE_LOOP|FSCOPE_BREAK)) {
     MSize idx;
     bl->flags &= ~FSCOPE_BREAK;
+    /* Break before closing the loop scope (e.g. a for loop closing value). */
     idx = gola_new(ls, NAME_BREAK, VSTACK_LABEL, fs->pc);
     ls->vtop = idx;  /* Drop break label immediately. */
     gola_resolve(ls, bl, idx);
   }
+  if ((bl->flags & (FSCOPE_UPVAL|FSCOPE_NOCLOSE)) == FSCOPE_UPVAL)
+    bcemit_AJ(fs, BC_UCLO, bl->nactvar, 0);
   if ((bl->flags & (FSCOPE_GOLA|FSCOPE_BREAK|FSCOPE_CONT))) {
     gola_fixup(ls, bl);
   }
@@ -3158,12 +3159,14 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
   BCReg base = fs->freereg;
   FuncScope bl;
   BCPos loop, loopend;
+  MSize vidx;
   /* Hidden control variables. */
   var_new_fixed(ls, FORL_IDX, VARNAME_FOR_IDX);
   var_new_fixed(ls, FORL_STOP, VARNAME_FOR_STOP);
   var_new_fixed(ls, FORL_STEP, VARNAME_FOR_STEP);
-  /* Visible copy of index variable. */
-  var_new(ls, FORL_EXT, varname);
+  /* Visible copy of index variable. Read-only in Lua 5.5. */
+  vidx = var_new(ls, FORL_EXT, varname);
+  ls->vstack[vidx].info = LJ_55 ? VSTACK_RO : 0;
   lex_check(ls, '=');
   expr_next(ls);
   lex_check(ls, ',');
@@ -3231,36 +3234,59 @@ static void parse_for_iter(LexState *ls, GCstr *indexname)
   ExpDesc e;
   BCReg nvars = 0;
   BCLine line;
-  BCReg base = fs->freereg + 3;
+  BCReg base = fs->freereg + 3 + LJ_55;
   BCPos loop, loopend, exprpc = fs->pc;
   FuncScope bl;
+  MSize vidx;
   int isnext;
   /* Hidden control variables. */
+#if LJ_55
+  var_new_fixed(ls, nvars++, VARNAME_FOR_STATE);  /* Closing value. */
+#endif
   var_new_fixed(ls, nvars++, VARNAME_FOR_GEN);
   var_new_fixed(ls, nvars++, VARNAME_FOR_STATE);
   var_new_fixed(ls, nvars++, VARNAME_FOR_CTL);
-  /* Visible variables returned from iterator. */
-  var_new(ls, nvars++, indexname);
+  /* Visible variables returned from iterator. Control is read-only in 5.5. */
+  vidx = var_new(ls, nvars++, indexname);
+  ls->vstack[vidx].info = LJ_55 ? VSTACK_RO : 0;
   while (lex_opt(ls, ','))
     var_new(ls, nvars++, lex_str(ls));
   lex_check(ls, TK_in);
   line = ls->linenumber;
+#if LJ_55
+  {  /* Lua 5.4 closing value. Rotate to get: closing gen state ctl. */
+    BCReg r = fs->freereg;
+    assign_adjust(ls, 4, expr_list(ls, &e), &e);
+    bcreg_bump(fs, 5);
+    bcemit_AD(fs, BC_MOV, r+4, r+3);
+    bcemit_AD(fs, BC_MOV, r+3, r+2);
+    bcemit_AD(fs, BC_MOV, r+2, r+1);
+    bcemit_AD(fs, BC_MOV, r+1, r);
+    bcemit_AD(fs, BC_MOV, r, r+4);
+  }
+#else
   assign_adjust(ls, 3, expr_list(ls, &e), &e);
+#endif
   /* The iterator needs another 3 [4] slots (func [pc] | state ctl). */
   bcreg_bump(fs, 3+ls->fr2);
-  isnext = (nvars <= 5 && fs->pc > exprpc && predict_next(ls, fs, exprpc));
-  var_add(ls, 3);  /* Hidden control variables. */
+  isnext = (nvars <= 5+LJ_55 && fs->pc > exprpc &&
+	    predict_next(ls, fs, exprpc));
+  var_add(ls, 3+LJ_55);  /* Hidden control variables. */
+#if LJ_55
+  ls->vstack[fs->varmap[base-4]].info = VSTACK_RO|VSTACK_TBC;
+  parse_tbc(ls, base-4);  /* Closing value is a to-be-closed variable. */
+#endif
   lex_check(ls, TK_do);
   loop = bcemit_AJ(fs, isnext ? BC_ISNEXT : BC_JMP, base, NO_JMP);
   fscope_begin(fs, &bl, 0);  /* Scope for visible variables. */
-  var_add(ls, nvars-3);
-  bcreg_reserve(fs, nvars-3);
+  var_add(ls, nvars-3-LJ_55);
+  bcreg_reserve(fs, nvars-3-LJ_55);
   parse_block(ls);
   fscope_end(fs);
   /* Perform loop inversion. Loop control instructions are at the end. */
   jmp_patchins(fs, loop, fs->pc);
   fscope_continue(fs, fs->pc);
-  bcemit_ABC(fs, isnext ? BC_ITERN : BC_ITERC, base, nvars-3+1, 2+1);
+  bcemit_ABC(fs, isnext ? BC_ITERN : BC_ITERC, base, nvars-3-LJ_55+1, 2+1);
   loopend = bcemit_AJ(fs, BC_ITERL, base, NO_JMP);
   fs->bcbase[loopend-1].line = line;  /* Fix line for control ins. */
   fs->bcbase[loopend].line = line;
