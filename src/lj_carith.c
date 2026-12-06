@@ -399,6 +399,36 @@ static int lj_carith_meta(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
       setboolV(&G(L)->tmptv2, eq);  /* Remember for trace recorder. */
       return 1;
     }
+#if LJ_55
+    {  /* Integers beyond 2^53 are int64_t cdata. Behave like numbers. */
+      cTValue *o1 = L->base, *o2 = L->base+1;
+      if ((!tviscdata(o1) || cdataV(o1)->ctypeid == CTID_INT64) &&
+	  o2 < L->top && (!tviscdata(o2) || cdataV(o2)->ctypeid == CTID_INT64)) {
+	if (!(tviscdata(o1) && tviscdata(o2))) {
+	  /* Try the metamethod of the other operand. */
+	  tv = lj_meta_lookup(L, tviscdata(o1) ? o2 : o1, mm);
+	  if (!tvisnil(tv)) return lj_meta_tailcall(L, tv);
+	}
+	if (mm == MM_concat) {
+	  if (tvisstr(o1) || tvisnumber(o1) || tviscdata(o1)) o1 = o2;
+	  lj_err_callerv(L, LJ_ERR_BADOPRV, err2msg(LJ_ERR_OPCAT),
+			 lj_typename(o1));
+	} else if (mm < MM_add) {
+	  const char *t1 = lj_typename(o1), *t2 = lj_typename(o2);
+	  if (t1 == t2) lj_err_callerv(L, LJ_ERR_BADCMPV, t1);
+	  lj_err_callerv(L, LJ_ERR_BADCMPT, t1, t2);
+	} else if (mm < MM_bnot && (tvisstr(o1) || tvisstr(o2))) {
+	  lj_err_callerv(L, LJ_ERR_BADSTRAR, strdata(mmname_str(G(L), mm))+2,
+			 lj_typename(o1), lj_typename(o2));
+	} else {
+	  if (tvisnumber(o1) || tviscdata(o1)) o1 = o2;
+	  lj_err_callerv(L, LJ_ERR_BADOPRV,
+			 err2msg(mm >= MM_bnot ? LJ_ERR_OPBIT : LJ_ERR_OPARITH),
+			 lj_typename(o1));
+	}
+      }
+    }
+#endif
     for (i = 0; i < 2; i++) {
       if (ca->ct[i] && tviscdata(L->base+i)) {
 	if (ctype_isenum(ca->ct[i]->info)) isenum = i;

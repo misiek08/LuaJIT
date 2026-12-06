@@ -73,6 +73,12 @@ cTValue *lj_meta_lookup(lua_State *L, cTValue *o, MMS mm)
     mt = tabref(tabV(o)->metatable);
   else if (tvisudata(o))
     mt = tabref(udataV(o)->metatable);
+#if LJ_55 && LJ_HASFFI
+  else if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64 &&
+	   (mm == MM_index || mm == MM_newindex || mm == MM_len ||
+	    mm == MM_call || mm == MM_pairs || mm == MM_ipairs))
+    return niltv(L);  /* Integers beyond 2^53 raise the errors of numbers. */
+#endif
   else
     mt = tabref(basemt_obj(G(L), o));
   if (mt) {

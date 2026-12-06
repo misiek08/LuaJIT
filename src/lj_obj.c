@@ -7,6 +7,9 @@
 #define LUA_CORE
 
 #include "lj_obj.h"
+#if LJ_55 && LJ_HASFFI
+#include "lj_ctype.h"
+#endif
 
 /* Object type names. */
 LJ_DATADEF const char *const lj_obj_typename[] = {  /* ORDER LUA_T */
@@ -18,6 +21,16 @@ LJ_DATADEF const char *const lj_obj_itypename[] = {  /* ORDER LJ_T */
   "nil", "boolean", "boolean", "userdata", "string", "upval", "thread",
   "proto", "function", "trace", "cdata", "table", "userdata", "number"
 };
+
+#if LJ_55 && LJ_HASFFI
+/* Type name of an object for error messages. */
+const char *lj_obj_tname(cTValue *o)
+{
+  if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64)
+    return lj_obj_itypename[~LJ_TNUMX];  /* Integer beyond 2^53. */
+  return lj_obj_itypename[itypemap(o)];
+}
+#endif
 
 /* Compare two objects without calling metamethods. */
 int LJ_FASTCALL lj_obj_equal(cTValue *o1, cTValue *o2)

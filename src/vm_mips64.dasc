@@ -1200,6 +1200,11 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |.ffunc_1 type
   |  gettp TMP0, CARG1
+#if LJ_55 && LJ_HASFFI
+  |  daddiu AT, TMP0, -LJ_TCDATA		// int64_t cdata has type number.
+  |  beqz AT, ->fff_fallback
+  |.  nop
+#endif
   |  sltu TMP1, TISNUM, TMP0
   |  not TMP2, TMP0
   |  li TMP3, ~LJ_TISNUM

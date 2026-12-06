@@ -1269,8 +1269,15 @@ static void build_subroutines(BuildCtx *ctx)
   |  jmp ->fff_res_
   |
   |.ffunc_1 type
+#if LJ_55 && LJ_HASFFI
+  |  mov ITYPE, [BASE]			// Keep RD = nargs+1 for the fallback.
+  |  sar ITYPE, 47
+  |  cmp ITYPEd, LJ_TCDATA; je ->fff_fallback  // int64_t cdata: number.
+  |  mov RC, ITYPE
+#else
   |  mov RC, [BASE]
   |  sar RC, 47
+#endif
   |  mov RBd, LJ_TISNUM
   |  cmp RCd, RBd
   |  cmovb RCd, RBd

@@ -71,8 +71,23 @@ LJLIB_PUSH("cdata")
 LJLIB_PUSH("table")
 LJLIB_PUSH(top-9)  /* userdata */
 LJLIB_PUSH("number")
+#if LJ_55
+LJLIB_ASM(type)			LJLIB_REC(.)
+{
+  /* Fallback for cdata. Integers beyond 2^53 are int64_t cdata. */
+  TValue *o = lj_lib_checkany(L, 1);
+  uint32_t t = itypemap(o);
+#if LJ_HASFFI
+  if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64) t = ~LJ_TNUMX;
+#endif
+  copyTV(L, L->base-1-LJ_FR2, lj_lib_upvalue(L, (int)t+1));
+  return FFH_RES(1);
+}
+#endif
+#if !LJ_55
 LJLIB_ASM_(type)		LJLIB_REC(.)
 /* Recycle the lj_lib_checkany(L, 1) from assert. */
+#endif
 
 /* -- Base library: iterators --------------------------------------------- */
 
@@ -151,7 +166,7 @@ LJLIB_ASM(ipairs)		LJLIB_REC(xpairs 1)
 /* -- Base library: getters and setters ----------------------------------- */
 
 LJLIB_ASM_(getmetatable)	LJLIB_REC(.)
-/* Recycle the lj_lib_checkany(L, 1) from assert. */
+/* Recycle the lj_lib_checkany(L, 1) from assert (or type with LJ_55). */
 
 #if LJ_55
 /* Lua 5.5 type error for the metatable argument. */
