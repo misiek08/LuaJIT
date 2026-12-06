@@ -106,6 +106,7 @@ LJ_NOINLINE static void unwindstack(lua_State *L, TValue *top)
   lj_state_relimitstack(L);
 }
 
+#if LJ_UNWIND_EXT
 /* Unwind Lua stack across a C frame. Pending to-be-closed variables are
 ** left to the catching frame or to coroutine.close(). Their slots and the
 ** error object above them are kept on the stack.
@@ -115,6 +116,7 @@ static void unwindstack_c(lua_State *L, TValue *top)
   if (!lj_func_closeopen(L, top))
     unwindstack(L, top);
 }
+#endif
 
 /* Find the call to resume the Lua stub for to-be-closed variables. */
 static const BCIns *err_tbcstubpc(GCproto *pt)
