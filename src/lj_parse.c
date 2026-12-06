@@ -2177,11 +2177,12 @@ static void proto_begin(FuncState *fs, BCLine line, BCReg nparams)
     BCReg reg = fs->nactvar;
     MSize vidx = var_new(ls, 0, fs->varargname);
     ls->vstack[vidx].info = VSTACK_RO;
-    bcreg_reserve(fs, 1);
+    var_new_fixed(ls, 1, VARNAME_VARARG);  /* Helper for '...'. */
+    bcreg_reserve(fs, 2);
     /* See lj_meta_istype(). Slots never hold a prototype. */
     bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TPROTO+1);
     fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
-    var_add(ls, 1);
+    var_add(ls, 2);
   }
 }
 
@@ -2433,9 +2434,19 @@ static void expr_simple(LexState *ls, ExpDesc *v, int eflags)
     FuncState *fs = ls->fs;
     BCReg base;
     checkcond(ls, fs->flags & PROTO_VARARG, LJ_ERR_XDOTS);
-    bcreg_reserve(fs, 1);
-    base = fs->freereg-1;
-    expr_init(v, VCALL, bcemit_ABC(fs, BC_VARG, base, 2, fs->numparams));
+    if (fs->varargname) {  /* Lua 5.5: read the named vararg table. */
+      BCReg reg = fs->numparams;
+      base = fs->freereg;
+      bcreg_reserve(fs, 2+LJ_FR2);
+      bcemit_AD(fs, BC_MOV, base, reg+1);
+      bcemit_AD(fs, BC_MOV, base+1+LJ_FR2, reg);
+      expr_init(v, VCALL, bcemit_ABC(fs, BC_CALL, base, 2, 2));
+      fs->freereg = base+1;
+    } else {
+      bcreg_reserve(fs, 1);
+      base = fs->freereg-1;
+      expr_init(v, VCALL, bcemit_ABC(fs, BC_VARG, base, 2, fs->numparams));
+    }
     v->u.s.aux = base;
     break;
   }
@@ -3030,6 +3041,10 @@ static void parse_return(LexState *ls, int eflags)
 	BCIns *ip = bcptr(fs, &e);
 	/* It doesn't pay off to add BC_VARGT just for 'return ...'. */
 	if (bc_op(*ip) == BC_VARG) goto notailcall;
+	/* Neither for '...' with a named vararg table (keep error location). */
+	if (fs->varargname && e.u.s.info >= 2 &&
+	    fs->bcbase[e.u.s.info-2].ins ==
+	    BCINS_AD(BC_MOV, bc_a(*ip), fs->numparams+1)) goto notailcall;
 	/* No tail call in the scope of a to-be-closed variable. */
 	if (parse_tbcactive(ls)) goto notailcall;
 	fs->pc--;
@@ -3194,7 +3209,24 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
   lex_check(ls, ',');
   expr_next(ls);
   if (lex_opt(ls, ',')) {
+#if LJ_55
+    ExpDesc e;
+    expr(ls, &e, 0);
+    if (expr_isnumk_nojump(&e) && expr_numberV(&e) != 0) {
+      expr_tonextreg(fs, &e);
+    } else {  /* Check for a zero step: ISNEN step 0; JMP; ISTYPE step thread */
+      BCPos j;
+      expr_tonextreg(fs, &e);
+      expr_init(&e, VKNUM, 0);
+      setnumV(&e.u.nval, 0);
+      bcemit_INS(fs, BCINS_AD(BC_ISNEN, fs->freereg-1, const_num(fs, &e)));
+      j = bcemit_jmp(fs);
+      bcemit_AD(fs, BC_ISTYPE, fs->freereg-1, ~LJ_TTHREAD+1);
+      jmp_tohere(fs, j);
+    }
+#else
     expr_next(ls);
+#endif
   } else {
     bcemit_AD(fs, BC_KSHORT, fs->freereg, 1);  /* Default step is 1. */
     bcreg_reserve(fs, 1);

@@ -25,6 +25,7 @@
 #include "lj_strfmt.h"
 #include "lj_lib.h"
 #include "lj_func.h"
+#include "lj_state.h"
 #include "lj_debug.h"
 #if LJ_HASFFI
 #include "lj_ctype.h"
@@ -604,6 +605,24 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
 }
 
 /* Helper for ISTYPE and ISNUM. Implicit coercion or error. */
+/* Lua 5.5: '...' in a function with a named vararg table reads the table. */
+static int meta_varargs(lua_State *L)
+{
+  GCtab *t = tabV(L->base);
+  cTValue *o = lj_tab_getstr(t, lj_str_newlit(L, "n"));
+  lua_Number nn;
+  int32_t i, n;
+  if (!o || !tvisnumber(o) || (nn = numberVnum(o)) < 0 ||
+      nn > (lua_Number)0x3fffffff || (lua_Number)(n = (int32_t)nn) != nn)
+    lj_err_caller(L, LJ_ERR_VARGN);
+  lj_state_checkstack(L, (MSize)n);
+  for (i = 1; i <= n; i++) {
+    cTValue *v = lj_tab_getint(t, i);
+    if (v) copyTV(L, L->top++, v); else setnilV(L->top++);
+  }
+  return n;
+}
+
 void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 {
   L->top = curr_topL(L);
@@ -620,6 +639,8 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
     lj_gc_objbarrier(L, fn, tabV(o));
     return;
   }
+  if (tp == ~LJ_TTHREAD+1)  /* ISTYPE thread: zero numeric for loop step. */
+    lj_err_msg(L, LJ_ERR_FORSTEP0);
   if (tp == ~LJ_TPROTO+1) {  /* ISTYPE proto: create named vararg table. */
     TValue *frame = L->base-1, *o;
     GCproto *pt = funcproto(curr_func(L));
@@ -632,6 +653,15 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
     }
     t = lj_tab_new(L, (uint32_t)n+1, 1);
     settabV(L, L->base + ra, t);  /* Anchor it first. */
+    {  /* The next slot holds the helper for '...'. */
+      GCfunc *fn = gco2func(gcref(G(L)->gcroot[GCROOT_VARARGS]));
+      if (!fn) {
+	fn = lj_func_newC(L, 0, tabref(L->env));
+	fn->c.f = meta_varargs;
+	setgcref(G(L)->gcroot[GCROOT_VARARGS], obj2gco(fn));
+      }
+      setfuncV(L, L->base + ra+1, fn);
+    }
     if (n > 0) {
       o = frame_prevd(frame) + 1 + pt->numparams;
       for (i = 0; i < n; i++)
@@ -686,9 +716,23 @@ void lj_meta_call(lua_State *L, TValue *func, TValue *top)
 /* Helper for FORI. Coercion. */
 void LJ_FASTCALL lj_meta_for(lua_State *L, TValue *o)
 {
+#if LJ_55
+  static const char *const what[3] = { "initial value", "limit", "step" };
+  ptrdiff_t i;
+  for (i = 0; i <= 2; i++) {
+    int64_t v;
+    if (LJ_HASFFI && tviscdata(o+i) && lj_lib_toint64(L, o+i, &v, 0) == 1)
+      setnumV(o+i, (lua_Number)v);  /* Integers beyond 2^53 are int64 cdata. */
+    else if (!lj_strscan_numberobj(o+i))
+      lj_err_msgv(L, LJ_ERR_FORBAD, what[i], lj_typename(o+i));
+  }
+  if (tvisint(o+2) ? intV(o+2) == 0 : numV(o+2) == 0)
+    lj_err_msg(L, LJ_ERR_FORSTEP0);
+#else
   if (!lj_strscan_numberobj(o)) lj_err_msg(L, LJ_ERR_FORINIT);
   if (!lj_strscan_numberobj(o+1)) lj_err_msg(L, LJ_ERR_FORLIM);
   if (!lj_strscan_numberobj(o+2)) lj_err_msg(L, LJ_ERR_FORSTEP);
+#endif
   if (LJ_DUALNUM) {
     /* Ensure all slots are integers or all slots are numbers. */
     int32_t k[3];

@@ -774,6 +774,32 @@ static int co_close(lua_State *L, lua_State *co, int status)
   return status;
 }
 
+/* Lua 5.5: close the running coroutine. Finish it like a return. */
+static int co_closeself(lua_State *L)
+{
+  MSize i, n;
+  int status = LUA_OK;
+  if (!cframe_canyield(L->cframe))
+    lj_err_msg(L, LJ_ERR_CYIELD);
+  n = lj_func_tbcmove(L, L);  /* Highest variable first. */
+  lj_func_dropuv(L, tvref(L->stack));
+  lj_state_checkstack(L, 1);
+  setnilV(L->top++);  /* No error object. */
+  for (i = 0; i < n; i++)
+    status = lj_func_tbccall_err(L, L->top-1-n+i, status);
+  if (status != LUA_OK) {  /* Error in __close: kill the coroutine with it. */
+    /* Drop all frames up to the base function, so no pcall() catches it. */
+    TValue *base = tvref(L->stack)+2+2*LJ_FR2;
+    copyTV(L, base, L->top-1);
+    L->base = base; L->top = base+1;
+    lj_err_throw(L, status);
+  }
+  L->base = L->top = tvref(L->stack)+1+LJ_FR2;
+  L->cframe = NULL;
+  L->status = LUA_OK;
+  return -1;  /* Leave via the yield path, with no results. */
+}
+
 LJLIB_CF(coroutine_close)
 {
   lua_State *co;
@@ -788,7 +814,7 @@ LJLIB_CF(coroutine_close)
   if (co == mainthread(G(L)))
     lj_err_caller(L, LJ_ERR_COCLOSEM);
   if (co == L)
-    lj_err_caller(L, LJ_ERR_COCLOSER);
+    return co_closeself(L);
   if (co->cframe != NULL ||
       (status == LUA_OK && co->base > tvref(co->stack)+1+LJ_FR2))
     lj_err_caller(L, LJ_ERR_COCLOSEN);

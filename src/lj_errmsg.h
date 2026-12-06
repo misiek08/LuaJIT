@@ -53,6 +53,9 @@ ERRDEF(NOPROXY,	"boolean or proxy expected")
 ERRDEF(FORINIT,	LUA_QL("for") " initial value must be a number")
 ERRDEF(FORLIM,	LUA_QL("for") " limit must be a number")
 ERRDEF(FORSTEP,	LUA_QL("for") " step must be a number")
+ERRDEF(VARGN,	"vararg table has no proper " LUA_QL("n"))
+ERRDEF(FORSTEP0,	LUA_QL("for") " step is zero")
+ERRDEF(FORBAD,	"bad " LUA_QL("for") " %s (number expected, got %s)")
 
 /* C API checks. */
 ERRDEF(NOENV,	"no calling environment")

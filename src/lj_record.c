@@ -549,6 +549,11 @@ static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
     }
   } else {  /* Handle FORI/JFORI opcodes. */
     BCReg i;
+#if LJ_55 && LJ_HASFFI
+    if (tviscdata(&tv[FORL_IDX]) || tviscdata(&tv[FORL_STOP]) ||
+	tviscdata(&tv[FORL_STEP]))
+      lj_trace_err(J, LJ_TRERR_NYIBC);
+#endif
     lj_meta_for(J->L, tv);
     t = (LJ_DUALNUM || tref_isint(tr[FORL_IDX])) ? lj_opt_narrow_forl(J, tv) :
 						   IRT_NUM;
@@ -2492,6 +2497,8 @@ void lj_record_ins(jit_State *J)
       ra = emitir(IRT(IR_FLOAD, IRT_TAB), getcurrf(J), IRFL_FUNC_ENV);
     else if (rc == ~LJ_TTRACE+1)
       lj_trace_err(J, LJ_TRERR_NYIENV);  /* Set function environment. */
+    else if (rc == ~LJ_TTHREAD+1)
+      lj_trace_err(J, LJ_TRERR_GFAIL);  /* Zero for loop step. */
     /* else: type specialization suffices. */
     J->base[bc_a(ins)] = ra;
     break;

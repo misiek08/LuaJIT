@@ -294,9 +294,9 @@ MSize lj_func_tbcmove(lua_State *L, lua_State *co)
   MSize n = 0;
   GCRef *pp;
   while ((pp = func_tbcfind(co, tvref(co->stack))) != NULL) {
-    TValue *o = func_tbcpop(co, pp);
-    lj_state_checkstack(L, 1);
-    copyTV(L, L->top++, o);
+    ptrdiff_t ofs = savestack(co, func_tbcpop(co, pp));
+    lj_state_checkstack(L, 1);  /* May realloc the stack if L == co. */
+    copyTV(L, L->top++, restorestack(co, ofs));
     n++;
   }
   return n;
