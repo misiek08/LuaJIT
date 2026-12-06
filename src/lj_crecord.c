@@ -33,6 +33,12 @@
 #include "lj_dispatch.h"
 #include "lj_strfmt.h"
 #include "lj_strscan.h"
+#if LJ_55
+#include <math.h>
+
+#include "lj_vm.h"
+#include "lj_lib.h"
+#endif
 
 /* Some local macros to save typing. Undef'd at the end. */
 #define IR(ref)			(&J->cur.ir[(ref)])
@@ -1364,7 +1370,133 @@ void LJ_FASTCALL recff_cdata_call(jit_State *J, RecordFFData *rd)
   lj_trace_err(J, LJ_TRERR_BADTYPE);
 }
 
-static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm)
+#if LJ_55
+/* Record Lua 5.3+ integer arithmetic and comparisons with int64_t cdata. */
+static TRef crec_arith_int64_55(jit_State *J, TRef *sp, MMS mm, cTValue *argv)
+{
+  int isint[2];
+  MSize i;
+  TRef tr;
+  for (i = 0; i < 2; i++) {
+    TRef trs = sp[i];
+    IRType st = tref_type(trs);
+    isint[i] = 1;
+    if (st == IRT_NUM || st == IRT_FLOAT) {
+      lua_Number n;
+      if (!tvisnumber(&argv[i]))  /* NYI: float or double cdata operand. */
+	lj_trace_err(J, LJ_TRERR_NYICONV);
+      n = numberVnum(&argv[i]);
+      if (n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
+	  n == lj_vm_floor(n)) {  /* Integral number: integer operation. */
+	if (!tref_isk(trs)) {  /* Range check first. */
+	  emitir(IRTG(IR_LT, IRT_NUM), trs,
+		 lj_ir_knum(J, 9223372036854775808.0));
+	  emitir(IRTG(IR_GE, IRT_NUM), trs,
+		 lj_ir_knum(J, -9223372036854775808.0));
+	}
+	sp[i] = emitconv(trs, IRT_I64, IRT_NUM, IRCONV_ANY);
+	if (!tref_isk(trs))  /* Must be an exact integer. */
+	  emitir(IRTG(IR_EQ, IRT_NUM), emitconv(sp[i], IRT_NUM, IRT_I64, 0),
+		 trs);
+      } else {  /* Float operation. Guard for the same class of number. */
+	if (tref_isk(trs)) {
+	  /* Nothing to do. */
+	} else if (n != n) {  /* NaN. */
+	  emitir(IRTG(IR_NE, IRT_NUM), trs, trs);
+	} else if (n >= 9223372036854775808.0) {  /* Including +Inf. */
+	  emitir(IRTG(IR_GE, IRT_NUM), trs,
+		 lj_ir_knum(J, 9223372036854775808.0));
+	} else if (n < -9223372036854775808.0) {  /* Including -Inf. */
+	  emitir(IRTG(IR_LT, IRT_NUM), trs,
+		 lj_ir_knum(J, -9223372036854775808.0));
+	} else {  /* Finite non-integral number. */
+	  emitir(IRTG(IR_LT, IRT_NUM),
+		 emitir(IRTN(IR_FPMATH), trs, IRFPM_FLOOR), trs);
+	}
+	isint[i] = 0;
+      }
+    } else if (!(st == IRT_I64 || st == IRT_U64)) {
+      sp[i] = emitconv(trs, IRT_I64, IRT_INT,
+		       ((st - IRT_I8) & 1) ? 0 : IRCONV_SEXT);
+    }
+  }
+  if (isint[0] && isint[1]) {
+    if (mm == MM_div || mm == MM_pow) {  /* Float result. */
+      sp[0] = emitconv(sp[0], IRT_NUM, IRT_I64, 0);
+      sp[1] = emitconv(sp[1], IRT_NUM, IRT_I64, 0);
+      return emitir(IRTN(mm == MM_div ? IR_DIV : IR_POW), sp[0], sp[1]);
+    } else if (mm < MM_add) {
+      /* Assume true comparison. Fixup and emit pending guard later. */
+      lj_ir_set(J, IRTG(mm == MM_eq ? IR_EQ : mm == MM_lt ? IR_LT : IR_LE,
+			IRT_I64), sp[0], sp[1]);
+      J->postproc = LJ_POST_FIXGUARD;
+      return TREF_TRUE;
+    } else if (mm == MM_mod || mm == MM_idiv) {
+      TRef k0 = lj_ir_kint64(J, 0), tm;
+      int64_t b;
+      if (lj_lib_toint64(J->L, &argv[1], &b, 0) <= 0 || b == 0)
+	lj_trace_err(J, LJ_TRERR_NYICONV);  /* Interpreter will throw. */
+      if (!tref_isk(sp[1]))
+	emitir(IRTG(IR_NE, IRT_I64), sp[1], k0);
+      if (mm == MM_mod) {
+	tr = emitir(IRT(IR_MOD, IRT_I64), sp[0], sp[1]);
+      } else {
+	TRef tq = emitir(IRT(IR_DIV, IRT_I64), sp[0], sp[1]);
+	tr = emitir(IRT(IR_SUB, IRT_I64), sp[0],
+		    emitir(IRT(IR_MUL, IRT_I64), tq, sp[1]));
+	sp[0] = tq;
+      }
+      /* Round towards -inf: mask = -1, if r ~= 0 and sign(r) ~= sign(b). */
+      tm = emitir(IRT(IR_BOR, IRT_I64), tr, emitir(IRT(IR_SUB, IRT_I64), k0, tr));
+      tm = emitir(IRT(IR_BAND, IRT_I64), tm,
+		  emitir(IRT(IR_BXOR, IRT_I64), tr, sp[1]));
+      tm = emitir(IRT(IR_BSAR, IRT_I64), tm, lj_ir_kint(J, 63));
+      if (mm == MM_mod)  /* r + (b & mask) */
+	tr = emitir(IRT(IR_ADD, IRT_I64), tr,
+		    emitir(IRT(IR_BAND, IRT_I64), tm, sp[1]));
+      else  /* q + mask */
+	tr = emitir(IRT(IR_ADD, IRT_I64), sp[0], tm);
+    } else {
+      tr = emitir(IRT(mm+(int)IR_ADD-(int)MM_add, IRT_I64), sp[0], sp[1]);
+    }
+    return emitir(IRTG(IR_CNEWI, IRT_CDATA), lj_ir_kint(J, CTID_INT64), tr);
+  }
+  if (mm < MM_add) {  /* Exact comparison of integer and number. */
+    int fi = isint[0];  /* Index of the non-integral number. */
+    lua_Number n = numberVnum(&argv[fi]);
+    if (mm == MM_eq)
+      return TREF_FALSE;
+    if (!(lj_vm_floor(n) < n))  /* NaN, +-Inf or out of range (guarded). */
+      return (fi ? n > 0 : n < 0) ? TREF_TRUE : TREF_FALSE;
+    /* i < n <=> i < ceil(n), i <= n <=> i <= floor(n), etc. */
+    tr = emitir(IRTN(IR_FPMATH), sp[fi],
+		((mm == MM_lt) == fi) ? IRFPM_CEIL : IRFPM_FLOOR);
+    sp[fi] = emitconv(tr, IRT_I64, IRT_NUM, IRCONV_ANY);
+    /* Assume true comparison. Fixup and emit pending guard later. */
+    lj_ir_set(J, IRTG(mm == MM_lt ? IR_LT : IR_LE, IRT_I64), sp[0], sp[1]);
+    J->postproc = LJ_POST_FIXGUARD;
+    return TREF_TRUE;
+  }
+  /* Float operation. */
+  for (i = 0; i < 2; i++)
+    if (isint[i]) sp[i] = emitconv(sp[i], IRT_NUM, IRT_I64, 0);
+  if (mm == MM_mod) {  /* b % c ==> b - floor(b/c)*c */
+    tr = emitir(IRTN(IR_DIV), sp[0], sp[1]);
+    tr = emitir(IRTN(IR_FPMATH), tr, IRFPM_FLOOR);
+    tr = emitir(IRTN(IR_MUL), tr, sp[1]);
+    return emitir(IRTN(IR_SUB), sp[0], tr);
+  } else if (mm == MM_idiv) {
+    tr = emitir(IRTN(IR_DIV), sp[0], sp[1]);
+    return emitir(IRTN(IR_FPMATH), tr, IRFPM_FLOOR);
+  } else if (mm == MM_unm) {  /* Only for float cdata, which are NYI above. */
+    lj_trace_err(J, LJ_TRERR_NYICONV);
+  }
+  return emitir(IRTN(mm+(int)IR_ADD-(int)MM_add), sp[0], sp[1]);
+}
+#endif
+
+static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm,
+			     cTValue *argv)
 {
   if (sp[0] && sp[1] && ctype_isnum(s[0]->info) && ctype_isnum(s[1]->info)) {
     IRType dt;
@@ -1372,10 +1504,6 @@ static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm)
     TRef tr;
     MSize i;
     IROp op;
-    if (mm == MM_idiv) {  /* NYI: 64 bit floor division. */
-      setintV(&J->errinfo, BC_IDIV);
-      lj_trace_err_info(J, LJ_TRERR_NYIBC);
-    }
     lj_needsplit(J);
     if (((s[0]->info & CTF_UNSIGNED) && s[0]->size == 8) ||
 	((s[1]->info & CTF_UNSIGNED) && s[1]->size == 8)) {
@@ -1394,7 +1522,15 @@ static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm)
 	  goto comp;
 	}
       }
+#if LJ_55
+      return crec_arith_int64_55(J, sp, mm, argv);
+#endif
     }
+    if (mm == MM_idiv) {  /* NYI: 64 bit floor division. */
+      setintV(&J->errinfo, BC_IDIV);
+      lj_trace_err_info(J, LJ_TRERR_NYIBC);
+    }
+    UNUSED(argv);
     for (i = 0; i < 2; i++) {
       IRType st = tref_type(sp[i]);
       if (st == IRT_NUM || st == IRT_FLOAT)
@@ -1614,7 +1750,7 @@ void LJ_FASTCALL recff_cdata_arith(jit_State *J, RecordFFData *rd)
   {
     TRef tr;
     if ((mm == MM_len || mm == MM_concat ||
-	 (!(tr = crec_arith_int64(J, sp, s, mm)) &&
+	 (!(tr = crec_arith_int64(J, sp, s, mm, rd->argv)) &&
 	  !(tr = crec_arith_ptr(J, sp, s, mm)))) &&
 	!(tr = crec_arith_meta(J, sp, s, cts, rd)))
       return;
@@ -2006,6 +2142,21 @@ TRef lj_crecord_loadiu64(jit_State *J, TRef tr, cTValue *o)
   return emitir(IRT(IR_FLOAD, id == CTID_INT64 ? IRT_I64 : IRT_U64), tr,
 		IRFL_CDATA_INT64);
 }
+
+#if LJ_55
+/* Record math.abs() of a 64 bit integer cdata (Lua 5.3+ integer). */
+TRef lj_crecord_absint64(jit_State *J, TRef tr, cTValue *o)
+{
+  TRef trv = lj_crecord_loadiu64(J, tr, o);
+  if (cdataV(o)->ctypeid == CTID_INT64) {  /* Wraps for INT64_MIN. */
+    TRef trm = emitir(IRT(IR_BSAR, IRT_I64), trv, lj_ir_kint(J, 63));
+    trv = emitir(IRT(IR_SUB, IRT_I64),
+		 emitir(IRT(IR_BXOR, IRT_I64), trv, trm), trm);
+    tr = emitir(IRTG(IR_CNEWI, IRT_CDATA), lj_ir_kint(J, CTID_INT64), trv);
+  }  /* else: uint64_t is returned unmodified. */
+  return tr;
+}
+#endif
 
 #if LJ_HASBUFFER
 TRef lj_crecord_topcvoid(jit_State *J, TRef tr, cTValue *o)

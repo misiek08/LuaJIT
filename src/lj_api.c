@@ -25,6 +25,9 @@
 #include "lj_vm.h"
 #include "lj_strscan.h"
 #include "lj_strfmt.h"
+#if LJ_55 && LJ_HASFFI
+#include "lj_lib.h"
+#endif
 
 /* -- Common helper functions --------------------------------------------- */
 
@@ -266,10 +269,24 @@ LUA_API int lua_iscfunction(lua_State *L, int idx)
   return tvisfunc(o) && !isluafunc(funcV(o));
 }
 
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+: get value of integer cdata. Returns 0 for other values. */
+static int api_cdataint(lua_State *L, cTValue *o, int64_t *v)
+{
+  return tviscdata(o) ? lj_lib_cdataint(L, o, v) : 0;
+}
+#define api_cdint2num(k, v) \
+  ((k) == 2 ? (lua_Number)(uint64_t)(v) : (lua_Number)(v))
+#endif
+
 LUA_API int lua_isnumber(lua_State *L, int idx)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  if (api_cdataint(L, o, &v)) return 1;
+#endif
   return (tvisnumber(o) || (tvisstr(o) && lj_strscan_number(strV(o), &tmp)));
 }
 
@@ -352,10 +369,18 @@ LUA_API lua_Number lua_tonumber(lua_State *L, int idx)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k;
+#endif
   if (LJ_LIKELY(tvisnumber(o)))
     return numberVnum(o);
   else if (tvisstr(o) && lj_strscan_num(strV(o), &tmp))
     return numV(&tmp);
+#if LJ_55 && LJ_HASFFI
+  else if ((k = api_cdataint(L, o, &v)))
+    return api_cdint2num(k, v);
+#endif
   else
     return 0;
 }
@@ -364,12 +389,21 @@ LUA_API lua_Number lua_tonumberx(lua_State *L, int idx, int *ok)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k;
+#endif
   if (LJ_LIKELY(tvisnumber(o))) {
     if (ok) *ok = 1;
     return numberVnum(o);
   } else if (tvisstr(o) && lj_strscan_num(strV(o), &tmp)) {
     if (ok) *ok = 1;
     return numV(&tmp);
+#if LJ_55 && LJ_HASFFI
+  } else if ((k = api_cdataint(L, o, &v))) {
+    if (ok) *ok = 1;
+    return api_cdint2num(k, v);
+#endif
   } else {
     if (ok) *ok = 0;
     return 0;
@@ -380,8 +414,16 @@ LUALIB_API lua_Number luaL_checknumber(lua_State *L, int idx)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k;
+#endif
   if (LJ_LIKELY(tvisnumber(o)))
     return numberVnum(o);
+#if LJ_55 && LJ_HASFFI
+  else if ((k = api_cdataint(L, o, &v)))
+    return api_cdint2num(k, v);
+#endif
   else if (!(tvisstr(o) && lj_strscan_num(strV(o), &tmp)))
     lj_err_argt(L, idx, LUA_TNUMBER);
   return numV(&tmp);
@@ -391,10 +433,18 @@ LUALIB_API lua_Number luaL_optnumber(lua_State *L, int idx, lua_Number def)
 {
   cTValue *o = index2adr(L, idx);
   TValue tmp;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k;
+#endif
   if (LJ_LIKELY(tvisnumber(o)))
     return numberVnum(o);
   else if (tvisnil(o))
     return def;
+#if LJ_55 && LJ_HASFFI
+  else if ((k = api_cdataint(L, o, &v)))
+    return api_cdint2num(k, v);
+#endif
   else if (!(tvisstr(o) && lj_strscan_num(strV(o), &tmp)))
     lj_err_argt(L, idx, LUA_TNUMBER);
   return numV(&tmp);
@@ -405,10 +455,17 @@ LUA_API lua_Integer lua_tointeger(lua_State *L, int idx)
   cTValue *o = index2adr(L, idx);
   TValue tmp;
   lua_Number n;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+#endif
   if (LJ_LIKELY(tvisint(o))) {
     return intV(o);
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
+#if LJ_55 && LJ_HASFFI
+  } else if (api_cdataint(L, o, &v)) {
+    return (lua_Integer)v;
+#endif
   } else {
     if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
       return 0;
@@ -424,11 +481,19 @@ LUA_API lua_Integer lua_tointegerx(lua_State *L, int idx, int *ok)
   cTValue *o = index2adr(L, idx);
   TValue tmp;
   lua_Number n;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+#endif
   if (LJ_LIKELY(tvisint(o))) {
     if (ok) *ok = 1;
     return intV(o);
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
+#if LJ_55 && LJ_HASFFI
+  } else if (api_cdataint(L, o, &v)) {
+    if (ok) *ok = 1;
+    return (lua_Integer)v;
+#endif
   } else {
     if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp))) {
       if (ok) *ok = 0;
@@ -449,10 +514,17 @@ LUALIB_API lua_Integer luaL_checkinteger(lua_State *L, int idx)
   cTValue *o = index2adr(L, idx);
   TValue tmp;
   lua_Number n;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+#endif
   if (LJ_LIKELY(tvisint(o))) {
     return intV(o);
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
+#if LJ_55 && LJ_HASFFI
+  } else if (api_cdataint(L, o, &v)) {
+    return (lua_Integer)v;
+#endif
   } else {
     if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
       lj_err_argt(L, idx, LUA_TNUMBER);
@@ -468,12 +540,19 @@ LUALIB_API lua_Integer luaL_optinteger(lua_State *L, int idx, lua_Integer def)
   cTValue *o = index2adr(L, idx);
   TValue tmp;
   lua_Number n;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+#endif
   if (LJ_LIKELY(tvisint(o))) {
     return intV(o);
   } else if (LJ_LIKELY(tvisnum(o))) {
     n = numV(o);
   } else if (tvisnil(o)) {
     return def;
+#if LJ_55 && LJ_HASFFI
+  } else if (api_cdataint(L, o, &v)) {
+    return (lua_Integer)v;
+#endif
   } else {
     if (!(tvisstr(o) && lj_strscan_number(strV(o), &tmp)))
       lj_err_argt(L, idx, LUA_TNUMBER);

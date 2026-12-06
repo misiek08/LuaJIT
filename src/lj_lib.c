@@ -12,6 +12,7 @@
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
+#include "lj_buf.h"
 #include "lj_str.h"
 #include "lj_tab.h"
 #include "lj_func.h"
@@ -189,6 +190,18 @@ int lj_lib_postreg(lua_State *L, lua_CFunction cf, int id, const char *name)
 
 /* -- Type checks --------------------------------------------------------- */
 
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+: convert integer cdata argument to a number inline. */
+static int lib_cdata2num(lua_State *L, TValue *o)
+{
+  int64_t v;
+  int k = lj_lib_cdataint(L, o, &v);
+  if (k)
+    setnumV(o, k == 2 ? (lua_Number)(uint64_t)v : (lua_Number)v);
+  return k;
+}
+#endif
+
 TValue *lj_lib_checkany(lua_State *L, int narg)
 {
   TValue *o = L->base + narg-1;
@@ -207,6 +220,15 @@ GCstr *lj_lib_checkstr(lua_State *L, int narg)
       GCstr *s = lj_strfmt_number(L, o);
       setstrV(L, o, s);
       return s;
+#if LJ_55 && LJ_HASFFI
+    } else if (tviscdata(o)) {  /* Lua 5.3+: 64 bit integer to string. */
+      SBuf *sb = lj_strfmt_putcdint(lj_buf_tmp_(L), o);
+      if (sb) {
+	GCstr *s = lj_buf_str(L, sb);
+	setstrV(L, o, s);
+	return s;
+      }
+#endif
     }
   }
   lj_err_argt(L, narg, LUA_TSTRING);
@@ -223,7 +245,11 @@ GCstr *lj_lib_optstr(lua_State *L, int narg)
 void lj_lib_checknumber(lua_State *L, int narg)
 {
   TValue *o = L->base + narg-1;
-  if (!(o < L->top && lj_strscan_numberobj(o)))
+  if (!(o < L->top && (lj_strscan_numberobj(o)
+#if LJ_55 && LJ_HASFFI
+		       || (tviscdata(o) && lib_cdata2num(L, o))
+#endif
+		       )))
     lj_err_argt(L, narg, LUA_TNUMBER);
 }
 #endif
@@ -232,7 +258,11 @@ lua_Number lj_lib_checknum(lua_State *L, int narg)
 {
   TValue *o = L->base + narg-1;
   if (!(o < L->top &&
-	(tvisnumber(o) || (tvisstr(o) && lj_strscan_num(strV(o), o)))))
+	(tvisnumber(o) || (tvisstr(o) && lj_strscan_num(strV(o), o))
+#if LJ_55 && LJ_HASFFI
+	 || (tviscdata(o) && lib_cdata2num(L, o))
+#endif
+	 )))
     lj_err_argt(L, narg, LUA_TNUMBER);
   if (LJ_UNLIKELY(tvisint(o))) {
     lua_Number n = (lua_Number)intV(o);
@@ -246,6 +276,17 @@ lua_Number lj_lib_checknum(lua_State *L, int narg)
 int32_t lj_lib_checkint(lua_State *L, int narg)
 {
   TValue *o = L->base + narg-1;
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k;
+  if (o < L->top && tviscdata(o) && (k = lj_lib_cdataint(L, o, &v)) != 0) {
+    /* Lua 5.3+ integer: saturate to the int32_t range and convert inline. */
+    int32_t i = (k == 2 && v < 0) || v > 0x7fffffff ? 0x7fffffff :
+		v < -0x7fffffff-1 ? -0x7fffffff-1 : (int32_t)v;
+    setintV(o, i);
+    return i;
+  }
+#endif
   if (!(o < L->top && lj_strscan_numberobj(o)))
     lj_err_argt(L, narg, LUA_TNUMBER);
   if (LJ_LIKELY(tvisint(o))) {
@@ -295,25 +336,37 @@ int lj_lib_toint64(lua_State *L, cTValue *o, int64_t *v, int strconv)
     return lib_num2i64(numberVnum(&tmp), v);
 #if LJ_HASFFI
   } else if (tviscdata(o)) {
-    CTState *cts = ctype_cts(L);
-    uint8_t *sp = (uint8_t *)cdataptr(cdataV(o));
-    CTypeID sid = cdataV(o)->ctypeid;
-    CType *s = ctype_get(cts, sid);
-    if (ctype_isref(s->info)) {
-      sp = *(uint8_t **)sp;
-      sid = ctype_cid(s->info);
-    }
-    s = ctype_raw(cts, sid);
-    if (ctype_isenum(s->info)) s = ctype_child(cts, s);
-    if (ctype_isinteger(s->info)) {  /* uint64_t keeps its bit pattern. */
-      lj_cconv_ct_ct(cts, ctype_get(cts, CTID_INT64), s, (uint8_t *)v, sp, 0);
+    if (lj_lib_cdataint(L, o, v))  /* uint64_t keeps its bit pattern. */
       return 1;
-    }
 #endif
   }
   UNUSED(L);
   return -1;
 }
+
+#if LJ_HASFFI
+/* Get value of integer cdata (Lua 5.3+ integer emulation).
+** Returns 0 for other cdata, 2 for uint64_t (bit pattern), else 1.
+*/
+int lj_lib_cdataint(lua_State *L, cTValue *o, int64_t *v)
+{
+  CTState *cts = ctype_cts(L);
+  uint8_t *sp = (uint8_t *)cdataptr(cdataV(o));
+  CTypeID sid = cdataV(o)->ctypeid;
+  CType *s = ctype_get(cts, sid);
+  if (ctype_isref(s->info)) {
+    sp = *(uint8_t **)sp;
+    sid = ctype_cid(s->info);
+  }
+  s = ctype_raw(cts, sid);
+  if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+  if (ctype_isinteger(s->info)) {
+    lj_cconv_ct_ct(cts, ctype_get(cts, CTID_INT64), s, (uint8_t *)v, sp, 0);
+    return ((s->info & CTF_UNSIGNED) && s->size == 8) ? 2 : 1;
+  }
+  return 0;
+}
+#endif
 
 /* Check for an argument with an exact int64_t value. */
 int64_t lj_lib_checkint64(lua_State *L, int narg)

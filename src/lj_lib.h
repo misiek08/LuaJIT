@@ -42,6 +42,9 @@ LJ_FUNC lua_Number lj_lib_checknum(lua_State *L, int narg);
 LJ_FUNC int32_t lj_lib_checkint(lua_State *L, int narg);
 LJ_FUNC int32_t lj_lib_optint(lua_State *L, int narg, int32_t def);
 LJ_FUNC int lj_lib_toint64(lua_State *L, cTValue *o, int64_t *v, int strconv);
+#if LJ_HASFFI
+LJ_FUNC int lj_lib_cdataint(lua_State *L, cTValue *o, int64_t *v);
+#endif
 LJ_FUNC int64_t lj_lib_checkint64(lua_State *L, int narg);
 LJ_FUNC void lj_lib_pushint64(lua_State *L, int64_t i);
 LJ_FUNC GCfunc *lj_lib_checkfunc(lua_State *L, int narg);

@@ -446,6 +446,8 @@ and for integer cdata. <tt>math.type(1.0)</tt> is <tt>"integer"</tt>, too.</li>
 <li><tt>//</tt> uses floating-point semantics for numbers, e.g.
 <tt>1//0</tt> is <tt>inf</tt> and doesn't throw an error.
 It uses integer semantics for 64&nbsp;bit integer cdata.</li>
+<li>Integral floats are integers, e.g. <tt>math.maxinteger + 1.0</tt>
+wraps around.</li>
 <li>Numbers are never printed with a trailing <tt>.0</tt>.</li>
 </ul>
 
@@ -513,6 +515,24 @@ like a to-be-closed variable.</li>
 back, like Lua&nbsp;5.5.</li>
 <li>Integer formats of <tt>string.format()</tt> need numbers with an
 integer representation.</li>
+<li><tt>int64_t</tt> cdata (e.g. <tt>math.maxinteger</tt>) behave like
+Lua&nbsp;5.5 integers. <tt>tostring()</tt>, <tt>..</tt>,
+<tt>table.concat()</tt> and <tt>io.write()</tt> convert them without the
+<tt>LL</tt> suffix.</li>
+<li>Arithmetic on <tt>int64_t</tt> cdata: <tt>/</tt> and <tt>^</tt>
+return a number. <tt>+ - * // %</tt> and unary minus wrap around.
+<tt>//</tt> and <tt>%</tt> round towards minus infinity and throw an error
+for a zero divisor. Mixed operations with a number use integer arithmetic,
+if the number has an exact integer representation. Otherwise both operands
+are converted to numbers, e.g. <tt>math.maxinteger + 0.5</tt>.
+Comparisons with numbers are exact, e.g. <tt>math.maxinteger &lt; 2^63</tt>.
+Numeric strings are coerced. <tt>uint64_t</tt> cdata keep the FFI
+semantics.</li>
+<li><tt>math.min()</tt>, <tt>math.max()</tt>, <tt>math.abs()</tt>,
+<tt>math.floor()</tt>, <tt>math.ceil()</tt> and <tt>math.fmod()</tt>
+handle integer cdata exactly. Other library functions and the Lua/C API
+accept integer cdata as numbers. Arguments for 32&nbsp;bit integers are
+saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.</li>
 <li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
 <li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
 <li>A <tt>nil</tt> error object is replaced with
