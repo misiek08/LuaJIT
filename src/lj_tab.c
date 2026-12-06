@@ -13,8 +13,28 @@
 #include "lj_gc.h"
 #include "lj_err.h"
 #include "lj_tab.h"
+#if LJ_55 && LJ_HASFFI
+#include "lj_ctype.h"
+#endif
 
 /* -- Object hashing ------------------------------------------------------ */
+
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+ integers: int64_t cdata keys are keyed by their value.
+** Values with an exact number representation (|v| <= 2^53) are turned
+** into number keys. All others are hashed and compared by value.
+*/
+#define tab_isi64key(t, o) \
+  (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64 && !lj_tab_hasidkeys(t))
+#define tab_i64(o)		(*(int64_t *)cdataptr(cdataV(o)))
+#define tab_i64isnum(v) \
+  ((uint64_t)(v) + ((uint64_t)1 << 53) <= ((uint64_t)1 << 54))
+
+static LJ_AINLINE Node *hashi64(const GCtab *t, int64_t v)
+{
+  return hashlohi(t, (uint32_t)v, (uint32_t)((uint64_t)v >> 32));
+}
+#endif
 
 /* Hash an arbitrary key and return its anchor position in the hash table. */
 static Node *hashkey(const GCtab *t, cTValue *key)
@@ -26,10 +46,39 @@ static Node *hashkey(const GCtab *t, cTValue *key)
     return hashnum(t, key);
   else if (tvisbool(key))
     return hashmask(t, boolV(key));
+#if LJ_55 && LJ_HASFFI
+  /* Only called for live keys, so the value can be read. */
+  else if (tab_isi64key(t, key))
+    return hashi64(t, tab_i64(key));
+#endif
   else
     return hashgcref(t, key->gcr);
   /* Only hash 32 bits of lightuserdata on a 64 bit CPU. Good enough? */
 }
+
+#if LJ_55 && LJ_HASFFI
+/* Find an int64_t key in the hash part or return NULL.
+**
+** The key of an empty slot may be dead, i.e. the cdata object may already
+** have been freed. It must not be dereferenced and can only be compared by
+** identity. Reuse such a slot only if there's no other slot with an equal
+** value, so the table never holds two non-empty slots with equal keys.
+*/
+static Node *tab_findi64(const GCtab *t, cTValue *key, int64_t v)
+{
+  Node *n = hashi64(t, v), *en = NULL;
+  do {
+    if (!tvisnil(&n->val)) {
+      if (tviscdata(&n->key) && cdataV(&n->key)->ctypeid == CTID_INT64 &&
+	  tab_i64(&n->key) == v)
+	return n;
+    } else if (!en && tviscdata(&n->key) && gcrefeq(n->key.gcr, key->gcr)) {
+      en = n;
+    }
+  } while ((n = nextnode(n)));
+  return en;
+}
+#endif
 
 /* -- Table creation and destruction -------------------------------------- */
 
@@ -398,6 +447,21 @@ cTValue *lj_tab_getstr(GCtab *t, const GCstr *key)
   return NULL;
 }
 
+#if LJ_55 && LJ_HASFFI
+static LJ_NOINLINE cTValue *tab_geti64(lua_State *L, GCtab *t, cTValue *key)
+{
+  int64_t v = tab_i64(key);
+  if (tab_i64isnum(v)) {  /* Use number key. */
+    TValue k;
+    setnumV(&k, (lua_Number)v);
+    return lj_tab_get(L, t, &k);
+  } else {
+    Node *n = tab_findi64(t, key, v);
+    return n ? &n->val : niltv(L);
+  }
+}
+#endif
+
 cTValue *lj_tab_get(lua_State *L, GCtab *t, cTValue *key)
 {
   if (tvisstr(key)) {
@@ -420,6 +484,10 @@ cTValue *lj_tab_get(lua_State *L, GCtab *t, cTValue *key)
     }
   } else if (!tvisnil(key)) {
     Node *n;
+#if LJ_55 && LJ_HASFFI
+    if (tab_isi64key(t, key))
+      return tab_geti64(L, t, key);
+#endif
   genlookup:
     n = hashkey(t, key);
     do {
@@ -435,7 +503,16 @@ cTValue *lj_tab_get(lua_State *L, GCtab *t, cTValue *key)
 /* Insert new key. Use Brent's variation to optimize the chain length. */
 TValue *lj_tab_newkey(lua_State *L, GCtab *t, cTValue *key)
 {
-  Node *n = hashkey(t, key);
+  Node *n;
+#if LJ_55 && LJ_HASFFI
+  TValue k;
+  if (LJ_UNLIKELY(tviscdata(key)) && tab_isi64key(t, key) &&
+      tab_i64isnum(tab_i64(key))) {  /* Use number key. */
+    setnumV(&k, (lua_Number)tab_i64(key));
+    key = &k;
+  }
+#endif
+  n = hashkey(t, key);
   if (!tvisnil(&n->val) || t->hmask == 0) {
     Node *nodebase = noderef(t->node);
     Node *collide, *freenode = getfreetop(t, nodebase);
@@ -533,6 +610,21 @@ TValue *lj_tab_setstr(lua_State *L, GCtab *t, const GCstr *key)
   return lj_tab_newkey(L, t, &k);
 }
 
+#if LJ_55 && LJ_HASFFI
+static LJ_NOINLINE TValue *tab_seti64(lua_State *L, GCtab *t, cTValue *key)
+{
+  int64_t v = tab_i64(key);
+  if (tab_i64isnum(v)) {  /* Use number key. */
+    TValue k;
+    setnumV(&k, (lua_Number)v);
+    return lj_tab_set(L, t, &k);
+  } else {
+    Node *n = tab_findi64(t, key, v);
+    return n ? &n->val : lj_tab_newkey(L, t, key);
+  }
+}
+#endif
+
 TValue *lj_tab_set(lua_State *L, GCtab *t, cTValue *key)
 {
   Node *n;
@@ -551,6 +643,10 @@ TValue *lj_tab_set(lua_State *L, GCtab *t, cTValue *key)
     /* Else use the generic lookup. */
   } else if (tvisnil(key)) {
     lj_err_msg(L, LJ_ERR_NILIDX);
+#if LJ_55 && LJ_HASFFI
+  } else if (tab_isi64key(t, key)) {
+    return tab_seti64(L, t, key);
+#endif
   }
   n = hashkey(t, key);
   do {
@@ -584,6 +680,17 @@ uint32_t LJ_FASTCALL lj_tab_keyindex(GCtab *t, cTValue *key)
     int32_t k;
     if (lj_num2int_cond(numV(key), i64, k, (uint32_t)i64 < t->asize))
       return (uint32_t)k + 1;
+#if LJ_55 && LJ_HASFFI
+  } else if (tab_isi64key(t, key)) {
+    int64_t v = tab_i64(key);
+    if (tab_i64isnum(v)) {  /* Use number key. */
+      setnumV(&tmp, (lua_Number)v);
+      return lj_tab_keyindex(t, &tmp);
+    } else {
+      Node *n = tab_findi64(t, key, v);
+      return n ? t->asize + (uint32_t)((n+1) - noderef(t->node)) : ~0u;
+    }
+#endif
   }
   if (!tvisnil(key)) {
     Node *n = hashkey(t, key);

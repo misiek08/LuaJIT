@@ -1493,6 +1493,39 @@ static TRef crec_arith_int64_55(jit_State *J, TRef *sp, MMS mm, cTValue *argv)
   }
   return emitir(IRTN(mm+(int)IR_ADD-(int)MM_add), sp[0], sp[1]);
 }
+
+/* Record rawequal() with a cdata argument. int64_t cdata (Lua 5.3+ integers)
+** are compared by value. Returns 0 if neither argument is an int64_t cdata.
+*/
+TRef lj_crecord_rawequal(jit_State *J, TRef *sp, cTValue *argv)
+{
+  TRef tr[2];
+  int isi64[2], i, eq;
+  for (i = 0; i < 2; i++) {
+    tr[i] = sp[i];
+    isi64[i] = tviscdata(&argv[i]) && cdataV(&argv[i])->ctypeid == CTID_INT64;
+    if (isi64[i]) {  /* Specialize to int64_t and load the value. */
+      tr[i] = lj_crecord_loadiu64(J, tr[i], &argv[i]);
+    } else if (tref_iscdata(tr[i]) && !tref_isk(tr[i])) {
+      TRef trid = emitir(IRT(IR_FLOAD, IRT_U16), tr[i], IRFL_CDATA_CTYPEID);
+      emitir(IRTG(IR_NE, IRT_INT), trid, lj_ir_kint(J, CTID_INT64));
+    }
+  }
+  if (!(isi64[0] || isi64[1]))
+    return 0;  /* Identity comparison. */
+  eq = lj_carith_rawequal(&argv[0], &argv[1]);
+  if (isi64[0] && isi64[1]) {
+    emitir(IRTG(eq ? IR_EQ : IR_NE, IRT_I64), tr[0], tr[1]);
+  } else if (tref_isnumber(tr[isi64[0]])) {  /* Exact comparison. */
+    if (crec_arith_int64_55(J, tr, MM_eq, argv) == TREF_TRUE) {
+      /* Fixup and emit the pending guard. */
+      if (!eq) J->fold.ins.o ^= 1;  /* Flip guard to opposite. */
+      lj_opt_fold(J);
+      J->postproc = LJ_POST_NONE;
+    }
+  }  /* Else: never equal to other types. */
+  return eq ? TREF_TRUE : TREF_FALSE;
+}
 #endif
 
 static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm,

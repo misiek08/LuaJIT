@@ -191,6 +191,25 @@ int lj_carith_cmpi64n(int64_t i, lua_Number n)
   return n > 0 ? -1 : n < 0 ? 1 : 2;  /* Out of range or NaN. */
 }
 
+/* Raw equality. int64_t cdata (Lua 5.3+ integers) are compared by value,
+** also with numbers. All other objects are compared as before.
+*/
+int lj_carith_rawequal(cTValue *o1, cTValue *o2)
+{
+  int i1 = tviscdata(o1) && cdataV(o1)->ctypeid == CTID_INT64;
+  int i2 = tviscdata(o2) && cdataV(o2)->ctypeid == CTID_INT64;
+  if (i1 || i2) {
+    int64_t v = *(int64_t *)cdataptr(cdataV(i1 ? o1 : o2));
+    cTValue *o = i1 ? o2 : o1;  /* The other operand. */
+    if (i1 && i2)
+      return v == *(int64_t *)cdataptr(cdataV(o));
+    else if (tvisnumber(o))
+      return lj_carith_cmpi64n(v, numberVnum(o)) == 0;
+    return 0;
+  }
+  return lj_obj_equal(o1, o2);
+}
+
 /* Get operand value. Returns 1 for an integer or 0 for a non-integral number. */
 static int carith_val55(CTState *cts, CType *ct, uint8_t *p, int64_t *ip,
 			lua_Number *np)

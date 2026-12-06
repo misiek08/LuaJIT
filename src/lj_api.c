@@ -27,6 +27,8 @@
 #include "lj_strfmt.h"
 #if LJ_55 && LJ_HASFFI
 #include "lj_lib.h"
+#include "lj_ctype.h"
+#include "lj_carith.h"
 #endif
 
 /* -- Common helper functions --------------------------------------------- */
@@ -306,7 +308,12 @@ LUA_API int lua_rawequal(lua_State *L, int idx1, int idx2)
 {
   cTValue *o1 = index2adr(L, idx1);
   cTValue *o2 = index2adr(L, idx2);
+#if LJ_55 && LJ_HASFFI
+  /* Lua 5.3+ integers. */
+  return (o1 == niltv(L) || o2 == niltv(L)) ? 0 : lj_carith_rawequal(o1, o2);
+#else
   return (o1 == niltv(L) || o2 == niltv(L)) ? 0 : lj_obj_equal(o1, o2);
+#endif
 }
 
 LUA_API int lua_equal(lua_State *L, int idx1, int idx2)

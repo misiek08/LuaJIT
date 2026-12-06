@@ -39,6 +39,7 @@ LJ_FUNC void LJ_FASTCALL lj_crecord_tonumber(jit_State *J, RecordFFData *rd);
 LJ_FUNC TRef lj_crecord_loadiu64(jit_State *J, TRef tr, cTValue *o);
 #if LJ_55
 LJ_FUNC TRef lj_crecord_absint64(jit_State *J, TRef tr, cTValue *o);
+LJ_FUNC TRef lj_crecord_rawequal(jit_State *J, TRef *sp, cTValue *argv);
 #endif
 #if LJ_HASBUFFER
 LJ_FUNC TRef lj_crecord_topcvoid(jit_State *J, TRef tr, cTValue *o);
