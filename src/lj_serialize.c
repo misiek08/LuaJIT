@@ -395,6 +395,9 @@ static char *serialize_get(char *r, SBufExt *sbx, TValue *o)
     t = lj_tab_new(sbufL(sbx), narray, hsize2hbits(nhash));
     /* NOBARRIER: The table is new (marked white). */
     setgcref(t->metatable, obj2gco(mt));
+#if LJ_52
+    if (mt) lj_gc_checkfinalizer(G(sbufL(sbx)), t, mt);
+#endif
     settabV(sbufL(sbx), o, t);
     if (narray) {
       TValue *oa = tvref(t->array) + (tp >= SER_TAG_TAB+4);

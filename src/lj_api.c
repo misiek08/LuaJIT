@@ -1026,8 +1026,12 @@ LUA_API int lua_setmetatable(lua_State *L, int idx)
   g = G(L);
   if (tvistab(o)) {
     setgcref(tabV(o)->metatable, obj2gco(mt));
-    if (mt)
+    if (mt) {
       lj_gc_objbarriert(L, tabV(o), mt);
+#if LJ_52
+      lj_gc_checkfinalizer(g, tabV(o), mt);
+#endif
+    }
   } else if (tvisudata(o)) {
     setgcref(udataV(o)->metatable, obj2gco(mt));
     if (mt)

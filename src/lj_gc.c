@@ -132,11 +132,38 @@ static void gc_mark_mmudata(global_State *g)
   if (u) {
     do {
       u = gcnext(u);
+#if LJ_52
+      /*
+      ** Objects in the mmudata list are made white after each atomic phase
+      ** and whenever marking is aborted. So a non-white table has already
+      ** been marked in this cycle and may be linked into the weak list.
+      ** Don't mark it again.
+      */
+      if (u->gch.gct == ~LJ_TTAB) {
+	if (iswhite(u)) gc_mark(g, u);
+	continue;
+      }
+#endif
       makewhite(g, u);  /* Could be from previous GC. */
       gc_mark(g, u);
     } while (u != root);
   }
 }
+
+#if LJ_52
+/* Make all objects in the mmudata list white. They are not swept. */
+static void gc_whiten_mmudata(global_State *g)
+{
+  GCobj *root = gcref(g->gc.mmudata);
+  GCobj *u = root;
+  if (u) {
+    do {
+      u = gcnext(u);
+      makewhite(g, u);
+    } while (u != root);
+  }
+}
+#endif
 
 /* Separate userdata objects to be finalized to mmudata list. */
 size_t lj_gc_separateudata(global_State *g, int all)
@@ -144,7 +171,43 @@ size_t lj_gc_separateudata(global_State *g, int all)
   size_t m = 0;
   GCRef *p = &mainthread(g)->nextgc;
   GCobj *o;
+#if LJ_52
+  if (all && (g->gc.state == GCSpropagate || g->gc.state == GCSatomic)) {
+    /* Abort marking, like lj_gc_fullgc(). Objects may change lists below. */
+    setmref(g->gc.sweep, &g->gc.root);  /* Sweep everything (preserving it). */
+    setgcrefnull(g->gc.gray);
+    setgcrefnull(g->gc.grayagain);
+    setgcrefnull(g->gc.weak);
+    gc_whiten_mmudata(g);  /* Not swept, but may have been marked. */
+    g->gc.state = GCSsweepstring;
+    g->gc.sweepstr = 0;
+  }
+#endif
   while ((o = gcref(*p)) != NULL) {
+#if LJ_52
+    if (mref(g->gc.sweep, GCRef) == &o->gch.nextgc)
+      setmref(g->gc.sweep, p);  /* Object may be unlinked. Re-sweep it. */
+    if (o->gch.gct == ~LJ_TTAB) {  /* Table marked for finalization. */
+      lj_assertG((o->gch.marked & LJ_GC_TABFIN), "unmarked table in udata list");
+      if (iswhite(o) || all) {
+	/* Size is accounted for when the table is traversed (resurrected). */
+	if (all) makewhite(g, o);  /* Could be black or gray. */
+	*p = o->gch.nextgc;
+	if (gcref(g->gc.mmudata)) {  /* Link to end of mmudata list. */
+	  GCobj *root = gcref(g->gc.mmudata);
+	  setgcrefr(o->gch.nextgc, root->gch.nextgc);
+	  setgcref(root->gch.nextgc, o);
+	  setgcref(g->gc.mmudata, o);
+	} else {  /* Create circular list. */
+	  setgcref(o->gch.nextgc, o);
+	  setgcref(g->gc.mmudata, o);
+	}
+      } else {
+	p = &o->gch.nextgc;  /* Still reachable. */
+      }
+      continue;
+    }
+#endif
     if (!(iswhite(o) || all) || isfinalized(gco2ud(o))) {
       p = &o->gch.nextgc;  /* Nothing to do. */
     } else if (!lj_meta_fastg(g, tabref(gco2ud(o)->metatable), MM_gc)) {
@@ -500,6 +563,40 @@ static void gc_clearweak(global_State *g, GCobj *o)
   }
 }
 
+#if LJ_52
+/*
+** Lua 5.2+: clear values from weak tables before resurrecting the objects
+** to be finalized. I.e. objects being finalized and objects only reachable
+** from them are removed from weak values, but are kept as weak keys.
+*/
+static void gc_clearweakval(global_State *g, GCobj *o)
+{
+  UNUSED(g);
+  while (o) {
+    GCtab *t = gco2tab(o);
+    lj_assertG((t->marked & LJ_GC_WEAK), "clear of non-weak table");
+    if ((t->marked & LJ_GC_WEAKVAL)) {
+      MSize i, asize = t->asize;
+      for (i = 0; i < asize; i++) {
+	TValue *tv = arrayslot(t, i);
+	if (gc_mayclear(tv, 1))
+	  setnilV(tv);
+      }
+      if (t->hmask > 0) {
+	Node *node = noderef(t->node);
+	MSize hmask = t->hmask;
+	for (i = 0; i <= hmask; i++) {
+	  Node *n = &node[i];
+	  if (!tvisnil(&n->val) && gc_mayclear(&n->val, 1))
+	    setnilV(&n->val);
+	}
+      }
+    }
+    o = gcref(t->gclist);
+  }
+}
+#endif
+
 /* Call a userdata or cdata finalizer. */
 static void gc_call_finalizer(global_State *g, lua_State *L,
 			      cTValue *mo, GCobj *o)
@@ -562,6 +659,20 @@ static void gc_finalize(lua_State *L)
       setnilV(tv);  /* Clear entry in finalizer table. */
       gc_call_finalizer(g, L, &tmp, o);
     }
+    return;
+  }
+#endif
+#if LJ_52
+  if (o->gch.gct == ~LJ_TTAB) {
+    /* Add table back to the GC list, make it white and unmark it. */
+    setgcrefr(o->gch.nextgc, g->gc.root);
+    setgcref(g->gc.root, o);
+    makewhite(g, o);
+    o->gch.marked &= (uint8_t)~LJ_GC_TABFIN;  /* May be marked again. */
+    /* Resolve the __gc metamethod. Ignore it, unless it's callable. */
+    mo = lj_meta_fastg(g, tabref(gco2tab(o)->metatable), MM_gc);
+    if (mo && (tvisfunc(mo) || !tvisnil(lj_meta_lookup(L, mo, MM_call))))
+      gc_call_finalizer(g, L, mo, o);
     return;
   }
 #endif
@@ -642,6 +753,10 @@ static void atomic(global_State *g, lua_State *L)
   gc_propagate_gray(g);  /* Propagate it. */
 
   udsize = lj_gc_separateudata(g, 0);  /* Separate userdata to be finalized. */
+#if LJ_52
+  if (gcref(g->gc.mmudata))  /* Clear weak values before resurrection. */
+    gc_clearweakval(g, gcref(g->gc.weak));
+#endif
   gc_mark_mmudata(g);  /* Mark them. */
   udsize += gc_propagate_gray(g);  /* And propagate the marks. */
 
@@ -653,6 +768,9 @@ static void atomic(global_State *g, lua_State *L)
   /* Prepare for sweep phase. */
   g->gc.currentwhite = (uint8_t)otherwhite(g);  /* Flip current white. */
   g->strempty.marked = g->gc.currentwhite;
+#if LJ_52
+  gc_whiten_mmudata(g);  /* Avoid black objects outside of the GC lists. */
+#endif
   setmref(g->gc.sweep, &g->gc.root);
   g->gc.estimate = g->gc.total - (GCSize)udsize;  /* Initial estimate. */
 }
@@ -788,6 +906,9 @@ void lj_gc_fullgc(lua_State *L)
     setgcrefnull(g->gc.gray);  /* Reset lists from partial propagation. */
     setgcrefnull(g->gc.grayagain);
     setgcrefnull(g->gc.weak);
+#if LJ_52
+    gc_whiten_mmudata(g);  /* Not swept, but may have been marked. */
+#endif
     g->gc.state = GCSsweepstring;  /* Fast forward to the sweep phase. */
     g->gc.sweepstr = 0;
   }
@@ -801,6 +922,32 @@ void lj_gc_fullgc(lua_State *L)
   g->gc.threshold = (g->gc.estimate/100) * g->gc.pause;
   g->vmstate = ostate;
 }
+
+#if LJ_52
+/*
+** Mark a table for finalization (Lua 5.2 semantics), if the metatable that
+** is set has a __gc field. Move it to the userdata list (after the main
+** thread), so lj_gc_separateudata() will find it once it becomes white.
+*/
+void lj_gc_checkfinalizer(global_State *g, GCtab *t, GCtab *mt)
+{
+  GCobj *o = obj2gco(t);
+  GCRef *p;
+  if ((t->marked & LJ_GC_TABFIN) || !lj_meta_fastg(g, mt, MM_gc))
+    return;  /* Already marked or no __gc field. */
+  /* Search the main GC list for the table. It's usually near the start. */
+  for (p = &g->gc.root; gcref(*p) != o; p = &gcref(*p)->gch.nextgc)
+    lj_assertG(gcref(*p) != obj2gco(mainthread(g)), "table not in GC list");
+  if (mref(g->gc.sweep, GCRef) == &o->gch.nextgc)
+    setmref(g->gc.sweep, p);  /* Don't leave the sweep position dangling. */
+  if (g->gc.state == GCSsweepstring || g->gc.state == GCSsweep)
+    makewhite(g, o);  /* Sweep it. It may end up behind the sweep position. */
+  setgcrefr(*p, o->gch.nextgc);  /* Unlink from main GC list. */
+  setgcrefr(o->gch.nextgc, mainthread(g)->nextgc);  /* Chain to udata list. */
+  setgcref(mainthread(g)->nextgc, o);
+  t->marked |= LJ_GC_TABFIN;
+}
+#endif
 
 /* -- Write barriers ------------------------------------------------------ */
 

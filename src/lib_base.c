@@ -141,6 +141,29 @@ LJLIB_ASM(setmetatable)		LJLIB_REC(.)
   return FFH_RES(1);
 }
 
+#if LJ_52
+/*
+** Lua 5.2 __gc for tables: setmetatable() must mark the table for
+** finalization, but the interpreter fast path above doesn't check for that.
+** So luaopen_base() turns the builtin into this regular C function. It keeps
+** its ffid, i.e. the trace recorder handles it as before.
+*/
+static int base_setmetatable_cf(lua_State *L)
+{
+  GCtab *t = lj_lib_checktab(L, 1);
+  GCtab *mt = lj_lib_checktabornil(L, 2);
+  if (!tvisnil(lj_meta_lookup(L, L->base, MM_metatable)))
+    lj_err_caller(L, LJ_ERR_PROTMT);
+  setgcref(t->metatable, obj2gco(mt));
+  if (mt) {
+    lj_gc_objbarriert(L, t, mt);
+    lj_gc_checkfinalizer(G(L), t, mt);
+  }
+  settabV(L, L->top++, t);
+  return 1;
+}
+#endif
+
 LJLIB_CF(getfenv)		LJLIB_REC(.)
 {
   GCfunc *fn;
@@ -769,6 +792,14 @@ LUALIB_API int luaopen_base(lua_State *L)
   lua_pushliteral(L, LUA_VERSION);  /* top-3. */
   newproxy_weaktable(L);  /* top-2. */
   LJ_LIB_REG(L, "_G", base);
+#if LJ_52
+  {  /* See base_setmetatable_cf() above. */
+    GCfunc *fn = funcV(lj_tab_getstr(env, lj_str_newlit(L, "setmetatable")));
+    lj_assertL(fn->c.ffid == FF_setmetatable, "bad setmetatable function");
+    setmref(fn->c.pc, &G(L)->bc_cfunc_int);
+    fn->c.f = base_setmetatable_cf;
+  }
+#endif
   LJ_LIB_REG(L, LUA_COLIBNAME, coroutine);
   return 2;
 }

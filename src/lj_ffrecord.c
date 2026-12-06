@@ -252,6 +252,25 @@ static void LJ_FASTCALL recff_setmetatable(jit_State *J, RecordFFData *rd)
   if (tref_istab(tr) && (tref_istab(mt) || (mt && tref_isnil(mt)))) {
     TRef fref, mtref;
     RecordIndex ix;
+#if LJ_52
+    if (tref_istab(mt)) {
+      /* Marking a table for finalization (__gc) is left to the interpreter. */
+      GCstr *mmstr = mmname_str(J2G(J), MM_gc);
+      cTValue *mo = lj_tab_getstr(tabV(&rd->argv[1]), mmstr);
+      if (mo && !tvisnil(mo)) {
+	recff_nyiu(J, rd);
+	return;
+      }
+      /* Otherwise guard that the metatable has no __gc field (raw lookup). */
+      settabV(J->L, &ix.tabv, tabV(&rd->argv[1]));
+      setstrV(J->L, &ix.keyv, mmstr);
+      ix.tab = mt;
+      ix.key = lj_ir_kstr(J, mmstr);
+      ix.val = 0;
+      ix.idxchain = 0;
+      lj_record_idx(J, &ix);
+    }
+#endif
     ix.tab = tr;
     copyTV(J->L, &ix.tabv, &rd->argv[0]);
     lj_record_mm_lookup(J, &ix, MM_metatable); /* Guard for no __metatable. */
