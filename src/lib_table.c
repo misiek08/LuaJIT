@@ -734,8 +734,13 @@ LJLIB_CF(table_create)
 {
   int32_t a = lj_lib_checkint(L, 1);
   int32_t h = lj_lib_optint(L, 2, 0);
+#if LJ_55
+  if (a < 0 || a > LJ_MAX_ASIZE) luaL_argerror(L, 1, "out of range");
+  if (h < 0 || h > (1 << LJ_MAX_HBITS)) luaL_argerror(L, 2, "out of range");
+#else
   if (a < 0 || a > LJ_MAX_ASIZE) lj_err_arg(L, 1, LJ_ERR_IDXRNG);
   if (h < 0 || h > (1 << LJ_MAX_HBITS)) lj_err_arg(L, 2, LJ_ERR_IDXRNG);
+#endif
   lua_createtable(L, a, h);
   return 1;
 }

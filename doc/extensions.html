@@ -408,6 +408,8 @@ parameter) redirects all free names in its scope to it. Otherwise
 (<tt>getfenv</tt>/<tt>setfenv</tt>), which is shared with closures created
 afterwards. An assignment to the implicit <tt>_ENV</tt> only changes the
 environment of the current function and needs a table.
+With <tt>-DLUAJIT_ENABLE_LUA55COMPAT</tt>, <tt>_ENV</tt> is a real
+upvalue, like in Lua&nbsp;5.2+, see below.
 </p>
 
 <h2 id="lua53">Extensions from Lua 5.3</h2>
@@ -471,10 +473,14 @@ coroutine on errors.</li>
 incremental.</li>
 </ul>
 <p>
-Limitations: a <tt>__close</tt> metamethod cannot yield. Closing the
-running coroutine with <tt>coroutine.close()</tt> is not supported.
-The variables are not closed for errors thrown inside JIT-compiled code
-by out-of-memory conditions.
+A <tt>__close</tt> metamethod may yield, except while an error is
+propagated. <tt>coroutine.close()</tt> may close the running coroutine
+(Lua&nbsp;5.5), except when called across a C call boundary, e.g. from
+a <tt>table.sort()</tt> comparison function.
+</p>
+<p>
+Limitations: the variables are not closed for errors thrown inside
+JIT-compiled code by out-of-memory conditions.
 To-be-closed variables, <tt>//</tt>, named vararg tables and the implicit
 <tt>_ENV</tt> are not (fully) compiled by the JIT compiler.
 </p>
@@ -490,8 +496,9 @@ must be declared in the scope of a global declaration.
 <tt>global</tt> is a soft keyword, i.e. it can still be used as a
 regular name.</li>
 <li>Prefix attributes: <tt>local &lt;const&gt; a, b = 1, 2</tt>.</li>
-<li>Named vararg tables: <tt>function f(...t)</tt>. The vararg table is
-read-only. Note: <tt>...</tt> always returns the original arguments.</li>
+<li>Named vararg tables: <tt>function f(...t)</tt>. The variable
+<tt>t</tt> is read-only, but not the table. <tt>...</tt> returns
+<tt>t[1]</tt> to <tt>t[t.n]</tt>, like Lua&nbsp;5.5.</li>
 <li><tt>table.create(nseq [,nrec])</tt>.</li>
 <li><tt>collectgarbage("param", name [,value])</tt> for <tt>pause</tt> and
 <tt>stepmul</tt>.</li>
@@ -509,7 +516,27 @@ or LuaJIT code are only enabled, if LuaJIT is built with
 e.g. <tt>1 &lt;&lt; 40</tt> is <tt>1099511627776</tt> and
 <tt>-1 &gt;&gt; 1</tt> is a positive number. Operands must have an
 exact integer representation. Results beyond &plusmn;2<sup>53</sup> are
-rounded to a number. The <tt>bit.*</tt> library is unchanged.</li>
+<tt>int64_t</tt> cdata, see below. The <tt>bit.*</tt> library is
+unchanged.</li>
+<li>Integer literals beyond &plusmn;2<sup>53</sup> are <tt>int64_t</tt>
+cdata constants, e.g. <tt>9223372036854775807</tt>. Hexadecimal integer
+literals wrap around, e.g. <tt>0xffffffffffffffff</tt> is <tt>-1</tt>.</li>
+<li><tt>_ENV</tt> is an upvalue of the main chunk, which is set by
+<tt>load()</tt> etc. Global variables are compiled to fields of
+<tt>_ENV</tt>, like in Lua&nbsp;5.2+. So an assignment to <tt>_ENV</tt>
+affects all closures, which share it, and <tt>debug.getupvalue()</tt>,
+<tt>debug.setupvalue()</tt> and <tt>debug.upvaluejoin()</tt> work with
+<tt>_ENV</tt>. The <tt>env</tt> argument of <tt>load()</tt> and
+<tt>loadfile()</tt> sets the first upvalue, even if it's <tt>nil</tt>.
+<tt>getfenv()</tt>/<tt>setfenv()</tt> (and their Lua/C API counterparts)
+get or replace the <tt>_ENV</tt> upvalue of Lua functions. Note: the
+interpreter needs two bytecodes for a global variable, which is slower
+for code using many globals. JIT-compiled code is not affected.</li>
+<li>Tail calls to C functions (<tt>return f()</tt>) keep the Lua frame,
+like Lua&nbsp;5.4+. E.g. <tt>return error(msg)</tt> keeps the error
+position. Tail calls to Lua functions are unaffected.</li>
+<li>A numeric <tt>for</tt> loop with a zero step throws an error.
+<tt>for</tt> loops accept <tt>int64_t</tt> cdata.</li>
 <li>The control variables of <tt>for</tt> loops are read-only.</li>
 <li>The generic <tt>for</tt> loop accepts a fourth value, which is closed
 like a to-be-closed variable.</li>
