@@ -2574,7 +2574,7 @@ void lj_record_ins(jit_State *J)
     else if (rc == ~LJ_TTRACE+1)
       lj_trace_err(J, LJ_TRERR_NYIENV);  /* Set function environment. */
     else if (rc == ~LJ_TTHREAD+1)
-      lj_trace_err(J, LJ_TRERR_GFAIL);  /* Zero for loop step. */
+      lj_trace_err(J, LJ_TRERR_GFAIL);  /* Zero or NaN for loop step. */
     /* else: type specialization suffices. */
     J->base[bc_a(ins)] = ra;
     break;
