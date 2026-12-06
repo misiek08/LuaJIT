@@ -2844,6 +2844,15 @@ void lj_record_ins(jit_State *J)
     rc = (BCReg)(J->L->top - J->L->base) - ra - LJ_FR2;
     /* fallthrough */
   case BC_CALLT:
+#if LJ_55
+    {  /* Lua 5.4+: no tail call to a C function, see BC_CALLT in the VM. */
+      cTValue *fo = J->L->base + ra;
+      if (tvisfunc(fo) && !isluafunc(funcV(fo))) {
+	lj_record_call(J, ra, (ptrdiff_t)rc-1);
+	break;
+      }
+    }
+#endif
     lj_record_tailcall(J, ra, (ptrdiff_t)rc-1);
     break;
 

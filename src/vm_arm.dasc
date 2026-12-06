@@ -4191,6 +4191,11 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |   sub NARGS8:RC, NARGS8:RC, #8
     |   add RA, RA, #8
     |  checkfunc CARG4, ->vmeta_callt
+#if LJ_55
+    |  ldrb CARG4, LFUNC:CARG3->ffid
+    |  cmp CARG4, #0
+    |  bne >8				// Not a Lua function?
+#endif
     |  ldr PC, [BASE, FRAME_PC]
     |->BC_CALLT2_Z:
     |   mov RB, #0
@@ -4233,6 +4238,13 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  tst PC, #FRAME_TYPE
     |  movne CARG4, #0			// Clear ffid if no Lua function below.
     |  b <1
+#if LJ_55
+    |
+    |8:
+    |  // Lua 5.4+: keep the Lua frame for a C function. BC_RETM follows.
+    |  mov BASE, RA
+    |  ins_call
+#endif
     break;
 
   case BC_ITERC:

@@ -3137,6 +3137,13 @@ static void parse_return(LexState *ls, int eflags)
   if ((fs->flags & PROTO_CHILD) || fs->hastbc)
     bcemit_AJ(fs, BC_UCLO, 0, 0);  /* May need to close upvalues first. */
   bcemit_INS(fs, ins);
+#if LJ_55
+  /* Lua 5.4+: tail calls to C functions keep the Lua frame. The VM turns
+  ** them into a call with all results, which are returned by this BC_RETM.
+  */
+  if (bc_op(ins) == BC_CALLT || bc_op(ins) == BC_CALLMT)
+    bcemit_INS(fs, BCINS_AD(BC_RETM, bc_a(ins), 0));
+#endif
 }
 
 /* Parse 'break' statement. */

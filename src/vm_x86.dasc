@@ -5078,6 +5078,10 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  mov LFUNC:RB, [RA-8]
     |  cmp dword [RA-4], LJ_TFUNC
     |  jne ->vmeta_call
+#if LJ_55
+    |  cmp byte LFUNC:RB->ffid, 0
+    |  jne >9				// Not a Lua function?
+#endif
     |->BC_CALLT_Z:
     |  mov PC, [BASE-4]
     |  test PC, FRAME_TYPE
@@ -5132,6 +5136,13 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |8:
     |  add PC, FRAME_VARG
     |  jmp <1
+#if LJ_55
+    |
+    |9:
+    |  // Lua 5.4+: keep the Lua frame for a C function. BC_RETM follows.
+    |  mov BASE, RA
+    |  ins_call
+#endif
     break;
 
   case BC_ITERC:

@@ -4799,6 +4799,11 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |   addiu RA, RA, 8
     |  bne TMP0, AT, ->vmeta_callt
     |.  addiu NARGS8:RC, NARGS8:RC, -8
+#if LJ_55
+    |  lbu TMP3, LFUNC:RB->ffid
+    |  bnez TMP3, >8			// Not a Lua function?
+    |.  nop
+#endif
     |->BC_CALLT_Z:
     |  andi TMP0, TMP1, FRAME_TYPE	// Caveat: preserve TMP0 until the 'or'.
     |   lbu TMP3, LFUNC:RB->ffid
@@ -4844,6 +4849,13 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  lw TMP1, FRAME_PC(TMP2)
     |  b <1
     |.  andi TMP0, TMP1, FRAME_TYPE
+#if LJ_55
+    |
+    |8:
+    |  // Lua 5.4+: keep the Lua frame for a C function. BC_RETM follows.
+    |  move BASE, RA
+    |  ins_call
+#endif
     break;
 
   case BC_ITERC:

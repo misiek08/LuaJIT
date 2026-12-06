@@ -5360,6 +5360,11 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  checkfunc TMP0
     |   addi RA, RA, 8
     |  bne ->vmeta_callt
+#if LJ_55
+    |  lbz TMP3, LFUNC:RB->ffid
+    |  cmplwi TMP3, 0
+    |  bne >8				// Not a Lua function?
+#endif
     |->BC_CALLT_Z:
     |  andix. TMP0, TMP1, FRAME_TYPE	// Caveat: preserve cr0 until the crand.
     |   lbz TMP3, LFUNC:RB->ffid
@@ -5411,6 +5416,13 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  lwz TMP1, FRAME_PC(BASE)
     |  andix. TMP0, TMP1, FRAME_TYPE
     |  b <1
+#if LJ_55
+    |
+    |8:
+    |  // Lua 5.4+: keep the Lua frame for a C function. BC_RETM follows.
+    |  mr BASE, RA
+    |  ins_call
+#endif
     break;
 
   case BC_ITERC:

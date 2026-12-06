@@ -4286,6 +4286,12 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  mov KBASE, BASE			// Use KBASE for move + vmeta_call hint.
     |  mov LFUNC:RB, [RA-16]
     |  checktp_nc LFUNC:RB, LJ_TFUNC, ->vmeta_call
+#if LJ_55
+    |  mov TMPR, LFUNC:RB
+    |  cleartp TMPR
+    |  cmp byte LFUNC:TMPR->ffid, 0
+    |  jne >9				// Not a Lua function?
+#endif
     |->BC_CALLT_Z:
     |  mov PC, [BASE-8]
     |  test PCd, FRAME_TYPE
@@ -4334,6 +4340,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |8:
     |  add PCd, FRAME_VARG
     |  jmp <1
+#if LJ_55
+    |
+    |9:
+    |  // Lua 5.4+: keep the Lua frame for a C function. BC_RETM follows.
+    |  cleartp LFUNC:RB
+    |  mov BASE, RA
+    |  ins_call
+#endif
     break;
 
   case BC_ITERC:
