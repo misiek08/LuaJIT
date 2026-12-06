@@ -25,6 +25,12 @@
 #include "lj_bcdump.h"
 #include "lj_char.h"
 #include "lj_strfmt.h"
+#include "lj_strscan.h"
+#if LJ_HASFFI
+#include "lj_ctype.h"
+#include "lj_cdata.h"
+#include "lj_cconv.h"
+#endif
 #include "lj_lib.h"
 
 /* ------------------------------------------------------------------------ */
@@ -665,6 +671,485 @@ LJLIB_CF(string_format)		LJLIB_REC(.)
   setstrV(L, L->top-1, lj_buf_str(L, sb));
   lj_gc_check(L);
   return 1;
+}
+
+/* -- Binary packing and unpacking ---------------------------------------- */
+
+/* Note: Lua 5.3+ integers are mapped to doubles if they fit into 53 bits,
+** or to int64_t cdata otherwise (or to rounded doubles without the FFI).
+*/
+
+#define PACK_MAXINT	16	/* Max. size of a packed integer in bytes. */
+
+/* Max. size of a format, limited by both size_t and int64_t. */
+#define PACK_MAXSIZE	(~(size_t)0 >> (sizeof(size_t) < 8 ? 0 : 1))
+
+/* Default max. alignment for '!'. Same as LUAI_MAXALIGN in Lua 5.5. */
+typedef struct PackAlign {
+  char c;
+  union { long double u; void *s; long long l; } u;
+} PackAlign;
+
+/* Format options. */
+typedef enum PackOpt {
+  PACK_INT,	/* Signed integer. */
+  PACK_UINT,	/* Unsigned integer. */
+  PACK_FLOAT,	/* C float. */
+  PACK_NUMBER,	/* Lua number. */
+  PACK_DOUBLE,	/* C double. */
+  PACK_CHAR,	/* Fixed-length string. */
+  PACK_STRING,	/* String with length prefix. */
+  PACK_ZSTR,	/* Zero-terminated string. */
+  PACK_PADDING,	/* Padding byte. */
+  PACK_PADALIGN,	/* Padding for alignment. */
+  PACK_NOP	/* No-op (configuration or spaces). */
+} PackOpt;
+
+typedef struct PackState {
+  lua_State *L;
+  int islittle;		/* Little-endian format. */
+  uint32_t maxalign;	/* Max. alignment. */
+} PackState;
+
+#if LJ_HASFFI
+/* Convert integer cdata to the given C type. Returns 0 for other cdata. */
+static int strpack_cdataint(lua_State *L, TValue *o, CTypeID did, void *dp)
+{
+  CTState *cts = ctype_cts(L);
+  uint8_t *sp = (uint8_t *)cdataptr(cdataV(o));
+  CTypeID sid = cdataV(o)->ctypeid;
+  CType *s = ctype_get(cts, sid);
+  if (ctype_isref(s->info)) {
+    sp = *(uint8_t **)sp;
+    sid = ctype_cid(s->info);
+  }
+  s = ctype_raw(cts, sid);
+  if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+  if (!ctype_isinteger(s->info)) return 0;
+  lj_cconv_ct_ct(cts, ctype_get(cts, did), s, (uint8_t *)dp, sp, 0);
+  return 1;
+}
+#endif
+
+/* Check for an argument with an exact int64_t value (Lua 5.3+ integer). */
+static int64_t strpack_checkint(lua_State *L, int narg)
+{
+  TValue *o = L->base + narg-1;
+  if (o < L->top) {
+    if (tvisint(o)) {
+      return (int64_t)intV(o);
+    } else if (tvisnum(o) || (tvisstr(o) && lj_strscan_num(strV(o), o))) {
+      lua_Number n = numV(o);
+      if (n >= -9223372036854775808.0 && n < 9223372036854775808.0) {
+	int64_t i = lj_num2i64(n);
+	if ((lua_Number)i == n) return i;
+      }
+      lj_err_arg(L, narg, LJ_ERR_PACKNOINT);
+    }
+#if LJ_HASFFI
+    else if (tviscdata(o)) {  /* uint64_t keeps its bit pattern, like Lua. */
+      int64_t i;
+      if (strpack_cdataint(L, o, CTID_INT64, &i)) return i;
+    }
+#endif
+  }
+  lj_err_argt(L, narg, LUA_TNUMBER);
+  return 0;  /* unreachable */
+}
+
+/* Check for a number argument. Integer cdata is accepted, too. */
+static lua_Number strpack_checknum(lua_State *L, int narg)
+{
+#if LJ_HASFFI
+  TValue *o = L->base + narg-1;
+  double n;
+  if (o < L->top && tviscdata(o) &&
+      strpack_cdataint(L, o, CTID_DOUBLE, &n))
+    return n;
+#endif
+  return lj_lib_checknum(L, narg);
+}
+
+/* Push a Lua 5.3+ integer result. */
+static void strpack_pushint(lua_State *L, int64_t i)
+{
+  if (i >= -((int64_t)1 << 53) && i <= ((int64_t)1 << 53)) {
+    setint64V(L->top, i);
+  } else {
+#if LJ_HASFFI
+    GCcdata *cd;
+    lj_state_checkstack(L, LUA_MINSTACK);  /* For luaopen_ffi(). */
+    ctype_loadffi(L);
+    cd = lj_cdata_new_(L, CTID_INT64, 8);
+    *(int64_t *)cdataptr(cd) = i;
+    setcdataV(L, L->top, cd);
+#else
+    setnumV(L->top, (lua_Number)i);
+#endif
+  }
+  incr_top(L);
+}
+
+/* Push a number result, canonicalizing NaNs. */
+static void strpack_pushnum(lua_State *L, lua_Number n)
+{
+  setnumV(L->top, n);
+  if (LJ_UNLIKELY(tvisnan(L->top))) setnanV(L->top);
+  incr_top(L);
+}
+
+/* Parse an optional size. */
+static size_t strpack_size(const char **fmt, size_t def)
+{
+  const char *p = *fmt;
+  if (!lj_char_isdigit((uint8_t)*p)) {
+    return def;
+  } else {
+    size_t a = 0;
+    do {
+      a = a*10 + (size_t)(*p++ - '0');
+    } while (lj_char_isdigit((uint8_t)*p) && a <= (PACK_MAXSIZE - 9)/10);
+    *fmt = p;
+    return a;
+  }
+}
+
+/* Parse an optional size for integers. */
+static uint32_t strpack_intsize(PackState *ps, const char **fmt, size_t def)
+{
+  size_t sz = strpack_size(fmt, def);
+  if (LJ_UNLIKELY(sz - 1u >= PACK_MAXINT))
+    lj_err_callerv(ps->L, LJ_ERR_PACKISZ, (int32_t)sz, PACK_MAXINT);
+  return (uint32_t)sz;
+}
+
+/* Parse the next format option and return its size. */
+static PackOpt strpack_opt(PackState *ps, const char **fmt, size_t *size)
+{
+  int opt = *((*fmt)++);
+  *size = 0;
+  switch (opt) {
+  case 'b': *size = sizeof(char); return PACK_INT;
+  case 'B': *size = sizeof(char); return PACK_UINT;
+  case 'h': *size = sizeof(short); return PACK_INT;
+  case 'H': *size = sizeof(short); return PACK_UINT;
+  case 'l': *size = sizeof(long); return PACK_INT;
+  case 'L': *size = sizeof(long); return PACK_UINT;
+  case 'j': *size = sizeof(int64_t); return PACK_INT;
+  case 'J': *size = sizeof(int64_t); return PACK_UINT;
+  case 'T': *size = sizeof(size_t); return PACK_UINT;
+  case 'f': *size = sizeof(float); return PACK_FLOAT;
+  case 'n': *size = sizeof(lua_Number); return PACK_NUMBER;
+  case 'd': *size = sizeof(double); return PACK_DOUBLE;
+  case 'i': *size = strpack_intsize(ps, fmt, sizeof(int)); return PACK_INT;
+  case 'I': *size = strpack_intsize(ps, fmt, sizeof(int)); return PACK_UINT;
+  case 's':
+    *size = strpack_intsize(ps, fmt, sizeof(size_t));
+    return PACK_STRING;
+  case 'c':
+    *size = strpack_size(fmt, ~(size_t)0);
+    if (LJ_UNLIKELY(*size == ~(size_t)0))
+      lj_err_caller(ps->L, LJ_ERR_PACKCSZ);
+    return PACK_CHAR;
+  case 'z': return PACK_ZSTR;
+  case 'x': *size = 1; return PACK_PADDING;
+  case 'X': return PACK_PADALIGN;
+  case ' ': break;
+  case '<': ps->islittle = 1; break;
+  case '>': ps->islittle = 0; break;
+  case '=': ps->islittle = LJ_LE; break;
+  case '!':
+    ps->maxalign = strpack_intsize(ps, fmt, offsetof(PackAlign, u));
+    break;
+  default: lj_err_callerv(ps->L, LJ_ERR_PACKOPT, opt);
+  }
+  return PACK_NOP;
+}
+
+/* Parse the next format option and return its size and alignment padding. */
+static PackOpt strpack_details(PackState *ps, size_t totalsize,
+			       const char **fmt, size_t *psize,
+			       uint32_t *ntoalign)
+{
+  PackOpt opt = strpack_opt(ps, fmt, psize);
+  size_t align = *psize;  /* Alignment usually follows size. */
+  if (opt == PACK_PADALIGN) {  /* 'X' gets alignment from following option. */
+    if (**fmt == '\0' || strpack_opt(ps, fmt, &align) == PACK_CHAR ||
+	align == 0)
+      lj_err_arg(ps->L, 1, LJ_ERR_PACKXOPT);
+  }
+  if (align <= 1 || opt == PACK_CHAR) {  /* No alignment needed? */
+    *ntoalign = 0;
+  } else {
+    if (align > ps->maxalign) align = ps->maxalign;
+    if (LJ_UNLIKELY((align & (align-1)) != 0))  /* Not a power of 2? */
+      lj_err_arg(ps->L, 1, LJ_ERR_PACKALGN);
+    *ntoalign = (uint32_t)((align - (totalsize & (align-1))) & (align-1));
+  }
+  return opt;
+}
+
+/* Pack an integer with the given size. Sign-extend if larger than 8 bytes. */
+static void strpack_int(SBuf *sb, uint64_t n, int islittle, uint32_t size,
+			int neg)
+{
+  char *w = lj_buf_more(sb, size);
+  uint32_t i;
+  w[islittle ? 0 : size-1] = (char)(n & 0xff);
+  for (i = 1; i < size; i++) {
+    n >>= 8;
+    w[islittle ? i : size-1-i] = (char)(n & 0xff);
+  }
+  if (neg && size > 8) {
+    for (i = 8; i < size; i++)
+      w[islittle ? i : size-1-i] = (char)0xff;
+  }
+  sb->w = w + size;
+}
+
+/* Copy bytes, swapping them if the endianness differs from the native one. */
+static void strpack_copy(char *dst, const char *src, uint32_t size,
+			 int islittle)
+{
+  if (islittle == LJ_LE) {
+    memcpy(dst, src, size);
+  } else {
+    dst += size-1;
+    while (size-- != 0) *(dst--) = *(src++);
+  }
+}
+
+LJLIB_CF(string_pack)
+{
+  const char *fmt = strdata(lj_lib_checkstr(L, 1));
+  SBuf *sb = lj_buf_tmp_(L);
+  size_t totalsize = 0;  /* Always equal to sbuflen(sb). */
+  int arg = 1;
+  PackState ps;
+  ps.L = L;
+  ps.islittle = LJ_LE;
+  ps.maxalign = 1;
+  setnilV(L->top++);  /* Missing argument is reported as nil, like Lua. */
+  while (*fmt != '\0') {
+    uint32_t ntoalign;
+    size_t size;
+    PackOpt opt = strpack_details(&ps, totalsize, &fmt, &size, &ntoalign);
+    if (size > LJ_MAX_STR - totalsize ||
+	ntoalign > LJ_MAX_STR - totalsize - size)
+      lj_err_arg(L, arg, LJ_ERR_PACKLONG);
+    totalsize += ntoalign + size;
+    if (ntoalign) {
+      char *w = lj_buf_more(sb, ntoalign);
+      memset(w, 0, ntoalign);
+      sb->w = w + ntoalign;
+    }
+    arg++;
+    switch (opt) {
+    case PACK_INT: {
+      int64_t n = strpack_checkint(L, arg);
+      if (size < 8) {
+	int64_t lim = (int64_t)1 << (size*8 - 1);
+	if (!(-lim <= n && n < lim))
+	  lj_err_arg(L, arg, LJ_ERR_PACKIOV);
+      }
+      strpack_int(sb, (uint64_t)n, ps.islittle, (uint32_t)size, n < 0);
+      break;
+      }
+    case PACK_UINT: {
+      int64_t n = strpack_checkint(L, arg);
+      if (size < 8 && !((uint64_t)n < ((uint64_t)1 << (size*8))))
+	lj_err_arg(L, arg, LJ_ERR_PACKUOV);
+      strpack_int(sb, (uint64_t)n, ps.islittle, (uint32_t)size, 0);
+      break;
+      }
+    case PACK_FLOAT: {
+      float f = (float)strpack_checknum(L, arg);
+      char *w = lj_buf_more(sb, sizeof(f));
+      strpack_copy(w, (const char *)&f, sizeof(f), ps.islittle);
+      sb->w = w + sizeof(f);
+      break;
+      }
+    case PACK_NUMBER:
+    case PACK_DOUBLE: {
+      double d = (double)strpack_checknum(L, arg);
+      char *w = lj_buf_more(sb, sizeof(d));
+      strpack_copy(w, (const char *)&d, sizeof(d), ps.islittle);
+      sb->w = w + sizeof(d);
+      break;
+      }
+    case PACK_CHAR: {
+      GCstr *s = lj_lib_checkstr(L, arg);
+      char *w;
+      if (s->len > size)
+	lj_err_arg(L, arg, LJ_ERR_PACKSLEN);
+      w = lj_buf_more(sb, (MSize)size);
+      memcpy(w, strdata(s), s->len);
+      memset(w + s->len, 0, size - s->len);  /* Pad with zeros. */
+      sb->w = w + size;
+      break;
+      }
+    case PACK_STRING: {
+      GCstr *s = lj_lib_checkstr(L, arg);
+      if (!(size >= 8 || (uint64_t)s->len < ((uint64_t)1 << (size*8))))
+	lj_err_arg(L, arg, LJ_ERR_PACKSFIT);
+      strpack_int(sb, (uint64_t)s->len, ps.islittle, (uint32_t)size, 0);
+      lj_buf_putmem(sb, strdata(s), s->len);
+      totalsize += s->len;
+      break;
+      }
+    case PACK_ZSTR: {
+      GCstr *s = lj_lib_checkstr(L, arg);
+      if (strlen(strdata(s)) != s->len)
+	lj_err_arg(L, arg, LJ_ERR_PACKZERO);
+      lj_buf_putmem(sb, strdata(s), s->len+1);  /* Including the '\0'. */
+      totalsize += s->len+1;
+      break;
+      }
+    case PACK_PADDING:
+      lj_buf_putb(sb, 0);
+      /* fallthrough */
+    case PACK_PADALIGN: case PACK_NOP:
+      arg--;  /* Undo increment. */
+      break;
+    }
+  }
+  setstrV(L, L->top-1, lj_buf_str(L, sb));
+  lj_gc_check(L);
+  return 1;
+}
+
+LJLIB_CF(string_packsize)
+{
+  const char *fmt = strdata(lj_lib_checkstr(L, 1));
+  size_t totalsize = 0;
+  PackState ps;
+  ps.L = L;
+  ps.islittle = LJ_LE;
+  ps.maxalign = 1;
+  while (*fmt != '\0') {
+    uint32_t ntoalign;
+    size_t size;
+    PackOpt opt = strpack_details(&ps, totalsize, &fmt, &size, &ntoalign);
+    if (opt == PACK_STRING || opt == PACK_ZSTR)
+      lj_err_arg(L, 1, LJ_ERR_PACKVAR);
+    size += ntoalign;  /* Cannot overflow: no alignment for 'c'. */
+    if (totalsize > PACK_MAXSIZE - size)
+      lj_err_arg(L, 1, LJ_ERR_PACKBIG);
+    totalsize += size;
+  }
+  strpack_pushint(L, (int64_t)totalsize);
+  return 1;
+}
+
+/* Unpack an integer. Check that the extra bytes of large integers fit. */
+static int64_t strpack_unpackint(lua_State *L, const char *str, int islittle,
+				 uint32_t size, int issigned)
+{
+  uint64_t res = 0;
+  uint32_t i, limit = size <= 8 ? size : 8;
+  for (i = limit; i-- > 0; ) {
+    res <<= 8;
+    res |= (uint64_t)(uint8_t)str[islittle ? i : size-1-i];
+  }
+  if (size < 8) {
+    if (issigned) {  /* Sign-extend. */
+      uint64_t mask = (uint64_t)1 << (size*8 - 1);
+      res = ((res ^ mask) - mask);
+    }
+  } else if (size > 8) {
+    uint8_t mask = (!issigned || (int64_t)res >= 0) ? 0 : 0xff;
+    for (i = limit; i < size; i++) {
+      if (LJ_UNLIKELY((uint8_t)str[islittle ? i : size-1-i] != mask))
+	lj_err_callerv(L, LJ_ERR_PACKIFIT, (int32_t)size);
+    }
+  }
+  return (int64_t)res;
+}
+
+LJLIB_CF(string_unpack)
+{
+  const char *fmt = strdata(lj_lib_checkstr(L, 1));
+  GCstr *str = lj_lib_checkstr(L, 2);
+  const char *data = strdata(str);
+  size_t ld = str->len, pos;
+  int64_t init = (L->base+2 < L->top && !tvisnil(L->base+2)) ?
+		 strpack_checkint(L, 3) : 1;
+  uint64_t upos;
+  int n = 0;  /* Number of results. */
+  PackState ps;
+  if (init > 0)  /* Convert relative initial position, then make it 0-based. */
+    upos = (uint64_t)init - 1;
+  else if (init == 0 || init < -(int64_t)ld)
+    upos = 0;
+  else
+    upos = (uint64_t)ld + (uint64_t)init;
+  if (upos > ld)
+    lj_err_arg(L, 3, LJ_ERR_PACKPOS);
+  pos = (size_t)upos;
+  ps.L = L;
+  ps.islittle = LJ_LE;
+  ps.maxalign = 1;
+  while (*fmt != '\0') {
+    uint32_t ntoalign;
+    size_t size;
+    PackOpt opt = strpack_details(&ps, pos, &fmt, &size, &ntoalign);
+    if ((size_t)ntoalign + size > ld - pos)
+      lj_err_arg(L, 2, LJ_ERR_PACKSHRT);
+    pos += ntoalign;  /* Skip alignment. */
+    luaL_checkstack(L, 2, "too many results");  /* Result + next position. */
+    n++;
+    switch (opt) {
+    case PACK_INT:
+    case PACK_UINT:
+      strpack_pushint(L, strpack_unpackint(L, data + pos, ps.islittle,
+					   (uint32_t)size, opt == PACK_INT));
+      break;
+    case PACK_FLOAT: {
+      float f;
+      strpack_copy((char *)&f, data + pos, sizeof(f), ps.islittle);
+      strpack_pushnum(L, (lua_Number)f);
+      break;
+      }
+    case PACK_NUMBER:
+    case PACK_DOUBLE: {
+      double d;
+      strpack_copy((char *)&d, data + pos, sizeof(d), ps.islittle);
+      strpack_pushnum(L, (lua_Number)d);
+      break;
+      }
+    case PACK_CHAR:
+      setstrV(L, L->top, lj_str_new(L, data + pos, size));
+      incr_top(L);
+      break;
+    case PACK_STRING: {
+      uint64_t len = (uint64_t)strpack_unpackint(L, data + pos, ps.islittle,
+						 (uint32_t)size, 0);
+      if (len > ld - pos - size)
+	lj_err_arg(L, 2, LJ_ERR_PACKSHRT);
+      setstrV(L, L->top, lj_str_new(L, data + pos + size, (size_t)len));
+      incr_top(L);
+      pos += (size_t)len;  /* Skip string. */
+      break;
+      }
+    case PACK_ZSTR: {
+      size_t len = strlen(data + pos);
+      if (pos + len >= ld)
+	lj_err_arg(L, 2, LJ_ERR_PACKZSTR);
+      setstrV(L, L->top, lj_str_new(L, data + pos, len));
+      incr_top(L);
+      pos += len + 1;  /* Skip string and terminating '\0'. */
+      break;
+      }
+    case PACK_PADALIGN: case PACK_PADDING: case PACK_NOP:
+      n--;  /* Undo increment. */
+      break;
+    }
+    pos += size;
+  }
+  setint64V(L->top, (int64_t)pos + 1);  /* Next position. */
+  incr_top(L);
+  lj_gc_check(L);
+  return n+1;
 }
 
 /* ------------------------------------------------------------------------ */
