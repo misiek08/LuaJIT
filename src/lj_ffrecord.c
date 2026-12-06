@@ -209,6 +209,49 @@ static TRef recff_tmpref(jit_State *J, TRef tr, int mode)
   return emitir(IRT(IR_TMPREF, IRT_PGC), tr, mode);
 }
 
+#if LJ_55
+/* The Lua 5.3+ table functions respect metamethods. Only raw table access
+** is recorded. Guard for absent metamethods (mask of MMS) or stitch.
+*/
+static int recff_tab_nomm(jit_State *J, RecordFFData *rd, uint32_t mmask)
+{
+  if (tref_istab(J->base[0])) {
+    GCtab *mt = tabref(tabV(&rd->argv[0])->metatable);
+    RecordIndex ix;
+    MMS mm;
+    for (mm = MM_index; mm <= MM_len; mm = (MMS)(mm+1)) {
+      cTValue *mo;
+      if (!(mmask & (1u<<mm)) || !mt) continue;
+      mo = lj_tab_getstr(mt, mmname_str(J2G(J), mm));
+      if (mo && !tvisnil(mo)) goto nyi;
+    }
+    ix.tab = J->base[0];
+    copyTV(J->L, &ix.tabv, &rd->argv[0]);
+    for (mm = MM_index; mm <= MM_len; mm = (MMS)(mm+1))
+      if ((mmask & (1u<<mm)))
+	lj_record_mm_lookup(J, &ix, mm);  /* Guard for no metamethod. */
+    return 1;
+  }
+nyi:
+  recff_nyiu(J, rd);  /* NYI: table-like objects and metamethods. */
+  return 0;
+}
+
+#define RECFF_MM(mm)	(1u<<MM_##mm)
+
+/* Convert index argument. Guard for an exact integer value, like Lua 5.3+. */
+static TRef recff_tab_toint(jit_State *J, TRef tr)
+{
+  if (tref_isstr(tr))
+    tr = emitir(IRTG(IR_STRTO, IRT_NUM), tr, 0);
+  if (tref_isnum(tr))
+    return emitir(IRTGI(IR_CONV), tr, IRCONV_INT_NUM|IRCONV_CHECK);
+  return lj_opt_narrow_toint(J, tr);
+}
+#else
+#define recff_tab_toint		lj_opt_narrow_toint
+#endif
+
 /* -- Base library fast functions ----------------------------------------- */
 
 static void LJ_FASTCALL recff_assert(jit_State *J, RecordFFData *rd)
@@ -338,6 +381,11 @@ static void LJ_FASTCALL recff_unpack(jit_State *J, RecordFFData *rd)
   GCtab *t;
   /* Check for table. */
   trtab = J->base[0];
+#if LJ_55
+  /* table.unpack() respects metamethods, unlike unpack(). */
+  if (rd->data && !recff_tab_nomm(J, rd, RECFF_MM(index)|RECFF_MM(len)))
+    return;
+#endif
   if (!tref_istab(trtab)) return;  /* Interpreter will throw. */
   t = tabV(&rd->argv[0]);
   /* Starting index. */
@@ -347,7 +395,8 @@ static void LJ_FASTCALL recff_unpack(jit_State *J, RecordFFData *rd)
     trstart = lj_ir_kint(J, 1);
   } else {
     start = argv2int(J, &rd->argv[1]);
-    trstart = lj_opt_narrow_toint(J, trstart);
+    trstart = (LJ_55 && rd->data) ? recff_tab_toint(J, trstart) :
+				    lj_opt_narrow_toint(J, trstart);
     if (!tref_isk(trstart))
       emitir(IRTGI(IR_EQ), trstart, lj_ir_kint(J, start));
   }
@@ -358,7 +407,8 @@ static void LJ_FASTCALL recff_unpack(jit_State *J, RecordFFData *rd)
     trend = emitir(IRTI(IR_ALEN), trtab, TREF_NIL);
   } else {
     end = argv2int(J, &rd->argv[2]);
-    trend = lj_opt_narrow_toint(J, trend);
+    trend = (LJ_55 && rd->data) ? recff_tab_toint(J, trend) :
+				  lj_opt_narrow_toint(J, trend);
   }
   if (!tref_isk(trend))
     emitir(IRTGI(IR_EQ), trend, lj_ir_kint(J, end));
@@ -1520,6 +1570,14 @@ static void LJ_FASTCALL recff_table_insert(jit_State *J, RecordFFData *rd)
   ix.tab = J->base[0];
   ix.val = J->base[1];
   rd->nres = 0;
+#if LJ_55
+  if (!ix.val || J->base[2]) {  /* Error or insert in the middle. */
+    recff_nyiu(J, rd);
+    return;
+  }
+  if (!recff_tab_nomm(J, rd, RECFF_MM(newindex)|RECFF_MM(len)))
+    return;
+#endif
   if (tref_istab(ix.tab) && ix.val) {
     if (!J->base[2]) {  /* Simple push: t[#t+1] = v */
       TRef trlen = emitir(IRTI(IR_ALEN), ix.tab, TREF_NIL);
@@ -1536,16 +1594,43 @@ static void LJ_FASTCALL recff_table_insert(jit_State *J, RecordFFData *rd)
   }  /* else: Interpreter will throw. */
 }
 
+#if LJ_55
+static void LJ_FASTCALL recff_table_remove(jit_State *J, RecordFFData *rd)
+{
+  TRef tab = J->base[0];
+  if (J->base[1] && !tref_isnil(J->base[1])) {
+    recff_nyiu(J, rd);  /* NYI: remove at position. */
+  } else if (recff_tab_nomm(J, rd,
+			    RECFF_MM(index)|RECFF_MM(newindex)|RECFF_MM(len))) {
+    /* Simple pop: v = t[#t]; t[#t] = nil */
+    GCtab *t = tabV(&rd->argv[0]);
+    RecordIndex ix;
+    TRef trlen = emitir(IRTI(IR_ALEN), tab, TREF_NIL);
+    settabV(J->L, &ix.tabv, t);
+    setintV(&ix.keyv, (int32_t)lj_tab_len(t));
+    ix.tab = tab; ix.key = trlen; ix.val = 0; ix.idxchain = 0;
+    J->base[0] = lj_record_idx(J, &ix);  /* Result: t[#t]. */
+    ix.tab = tab; ix.key = trlen; ix.val = TREF_NIL; ix.idxchain = 0;
+    setnilV(&ix.valv);
+    lj_record_idx(J, &ix);  /* t[#t] = nil */
+  }
+}
+#endif
+
 static void LJ_FASTCALL recff_table_concat(jit_State *J, RecordFFData *rd)
 {
   TRef tab = J->base[0];
+#if LJ_55
+  if (!recff_tab_nomm(J, rd, RECFF_MM(index)|RECFF_MM(len)))
+    return;
+#endif
   if (tref_istab(tab)) {
     TRef sep = !tref_isnil(J->base[1]) ?
 	       lj_ir_tostr(J, J->base[1]) : lj_ir_knull(J, IRT_STR);
     TRef tri = (J->base[1] && !tref_isnil(J->base[2])) ?
-	       lj_opt_narrow_toint(J, J->base[2]) : lj_ir_kint(J, 1);
+	       recff_tab_toint(J, J->base[2]) : lj_ir_kint(J, 1);
     TRef tre = (J->base[1] && J->base[2] && !tref_isnil(J->base[3])) ?
-	       lj_opt_narrow_toint(J, J->base[3]) :
+	       recff_tab_toint(J, J->base[3]) :
 	       emitir(IRTI(IR_ALEN), tab, TREF_NIL);
     TRef hdr = recff_bufhdr(J);
     TRef tr = lj_ir_call(J, IRCALL_lj_buf_puttab, hdr, tab, sep, tri, tre);
