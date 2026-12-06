@@ -269,7 +269,7 @@ static int64_t meta_num2i64(lua_State *L, cTValue *o)
 }
 
 /* Lua 5.3+ shift semantics. Shift left for sh > 0, right for sh < 0. */
-static uint64_t meta_shift64(uint64_t x, int64_t sh, int arith)
+uint64_t lj_meta_shift64(uint64_t x, int64_t sh, int arith)
 {
   if (sh == (int64_t)U64x(80000000,00000000))  /* Negated -2^63 wraps. */
     sh = 64;
@@ -281,6 +281,43 @@ static uint64_t meta_shift64(uint64_t x, int64_t sh, int arith)
     return (uint64_t)((int64_t)x >> -sh);
   else
     return x >> -sh;
+}
+#endif
+
+#if LJ_55
+/* Lua 5.5 integer: number or int64_t cdata (for values beyond 2^53). */
+static LJ_AINLINE int meta_isint55(cTValue *o)
+{
+  return tvisnumber(o) ||
+	 (LJ_HASFFI && tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64);
+}
+
+static int64_t meta_toint55(lua_State *L, cTValue *o)
+{
+#if LJ_HASFFI
+  if (tviscdata(o)) return *(int64_t *)cdataptr(cdataV(o));
+#endif
+  return meta_num2i64(L, o);
+}
+
+/* Store Lua 5.5 integer result. Beyond +-2^53 it's an int64_t cdata.
+** Must not reallocate the stack. The FFI is loaded by the math library,
+** see lj_lib_pushint64(). Otherwise the result is rounded to a number.
+*/
+static void meta_setint55(lua_State *L, TValue *o, int64_t i)
+{
+#if LJ_HASFFI
+  if (!(i >= -((int64_t)1 << 53) && i <= ((int64_t)1 << 53)) &&
+      ctype_ctsG(G(L))) {
+    GCcdata *cd = lj_cdata_new_(L, CTID_INT64, 8);
+    *(int64_t *)cdataptr(cd) = i;
+    setcdataV(L, o, cd);
+    return;
+  }
+#else
+  UNUSED(L);
+#endif
+  setint64V(o, i);
 }
 #endif
 
@@ -332,22 +369,22 @@ TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
     CTypeID id = 0, id_ignore = 0;
     uint64_t b, c;
 #if LJ_55
-    if (!tviscdata(rb) && !tviscdata(rc)) {  /* Lua 5.3+ 64 bit semantics. */
-      b = (uint64_t)meta_num2i64(L, rb);
-      c = (uint64_t)meta_num2i64(L, rc);
+    if (meta_isint55(rb) && meta_isint55(rc)) {  /* Lua 5.3+ 64 bit ints. */
+      b = (uint64_t)meta_toint55(L, rb);
+      c = (uint64_t)meta_toint55(L, rc);
       switch (op) {
       case BC_BNOT: b = ~b; break;
       case BC_BAND: b &= c; break;
       case BC_BOR: b |= c; break;
       case BC_BXOR: b ^= c; break;
-      case BC_BSHL: b = meta_shift64(b, (int64_t)c, 0); break;
-      case BC_BSHR: b = meta_shift64(b, (int64_t)(0-c), 0); break;
+      case BC_BSHL: b = lj_meta_shift64(b, (int64_t)c, 0); break;
+      case BC_BSHR: b = lj_meta_shift64(b, (int64_t)(0-c), 0); break;
       default:
 	lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
-	b = meta_shift64(b, (int64_t)(0-c), 1);
+	b = lj_meta_shift64(b, (int64_t)(0-c), 1);
 	break;
       }
-      setint64V(ra, (int64_t)b);
+      meta_setint55(L, ra, (int64_t)b);
       return NULL;
     }
 #endif
@@ -398,11 +435,11 @@ TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
     case BC_BAND: b &= c; break;
     case BC_BOR: b |= c; break;
     case BC_BXOR: b ^= c; break;
-    case BC_BSHL: b = meta_shift64(b, (int64_t)c, 0); break;
-    case BC_BSHR: b = meta_shift64(b, (int64_t)(0-c), 0); break;
+    case BC_BSHL: b = lj_meta_shift64(b, (int64_t)c, 0); break;
+    case BC_BSHR: b = lj_meta_shift64(b, (int64_t)(0-c), 0); break;
     default:
       lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
-      b = meta_shift64(b, (int64_t)(0-c), 1);
+      b = lj_meta_shift64(b, (int64_t)(0-c), 1);
       break;
     }
     setint64V(ra, (int64_t)b);

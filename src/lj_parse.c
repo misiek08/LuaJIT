@@ -915,6 +915,8 @@ static int foldbitop(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
     case OPR_BSAR: u = fold_shift64(u, k2 == (int64_t)U64x(80000000,00000000) ? 64 : -k2, 1); break;
     default: lj_assertX(0, "bad OPR %d", opr); break;
     }
+    if (!((int64_t)u >= -((int64_t)1 << 53) && (int64_t)u <= ((int64_t)1 << 53)))
+      return 0;  /* Needs an int64_t cdata at runtime, see lj_meta_bitop(). */
     expr_seti64(e1, (int64_t)u);
     return 1;
   }
@@ -1183,7 +1185,8 @@ static void bcemit_unop(FuncState *fs, BCOp op, ExpDesc *e)
 	/* Constant-fold bitwise not. */
 #if LJ_55
 	int64_t k;
-	if (expr_i64V(e, &k)) {
+	if (expr_i64V(e, &k) && k > -((int64_t)1 << 53)-1 &&
+	    k < ((int64_t)1 << 53)) {  /* Else int64_t cdata at runtime. */
 	  expr_seti64(e, (int64_t)~(uint64_t)k);
 	  return;
 	}

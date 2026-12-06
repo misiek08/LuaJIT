@@ -92,6 +92,33 @@ static void lex_newline(LexState *ls)
 /* -- Scanner for terminals ----------------------------------------------- */
 
 /* Parse a number literal. */
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+: scan integer literal with 64 bit precision. Returns 0 if it's
+** not an integer literal or a decimal one doesn't fit into an int64_t.
+** Hexadecimal literals wrap around modulo 2^64.
+*/
+static int lex_int64(const char *p, uint64_t *v)
+{
+  uint64_t x = 0;
+  if (p[0] == '0' && (p[1] | 0x20) == 'x') {
+    if (!p[2]) return 0;
+    for (p += 2; *p; p++) {
+      if (!lj_char_isxdigit((uint8_t)*p)) return 0;
+      x = (x << 4) + (uint64_t)(*p <= '9' ? *p - '0' : (*p | 0x20) - 'a' + 10);
+    }
+  } else {
+    for (; *p; p++) {
+      if (!lj_char_isdigit((uint8_t)*p)) return 0;
+      if (x > (U64x(7fffffff,ffffffff) - (uint64_t)(*p - '0')) / 10)
+	return 0;  /* Overflow: it's a float. */
+      x = x * 10 + (uint64_t)(*p - '0');
+    }
+  }
+  *v = x;
+  return 1;
+}
+#endif
+
 static void lex_number(LexState *ls, TValue *tv)
 {
   StrScanFmt fmt;
@@ -114,6 +141,19 @@ static void lex_number(LexState *ls, TValue *tv)
   fmt = lj_strscan_scan((const uint8_t *)ls->sb.b, sbuflen(&ls->sb)-1, tv,
 	  (LJ_DUALNUM ? STRSCAN_OPT_TOINT : STRSCAN_OPT_TONUM) |
 	  (LJ_HASFFI ? (STRSCAN_OPT_LL|STRSCAN_OPT_IMAG) : 0));
+#if LJ_55 && LJ_HASFFI
+  if (fmt == STRSCAN_NUM || fmt == STRSCAN_INT) {
+    uint64_t u;  /* Lua 5.3+: beyond 2^53 integers are int64_t cdata. */
+    if (lex_int64(ls->sb.b, &u)) {
+      if ((int64_t)u >= -((int64_t)1 << 53) && (int64_t)u <= ((int64_t)1 << 53)) {
+	if (fmt == STRSCAN_NUM) setnumV(tv, (lua_Number)(int64_t)u);
+      } else {
+	tv->u64 = u;
+	fmt = STRSCAN_I64;
+      }
+    }
+  }
+#endif
   if (LJ_DUALNUM && fmt == STRSCAN_INT) {
     setitype(tv, LJ_TISNUM);
   } else if (fmt == STRSCAN_NUM) {

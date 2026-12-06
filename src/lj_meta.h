@@ -36,5 +36,8 @@ LJ_FUNCA TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op);
 LJ_FUNCA void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp);
 LJ_FUNCA void lj_meta_call(lua_State *L, TValue *func, TValue *top);
 LJ_FUNCA void LJ_FASTCALL lj_meta_for(lua_State *L, TValue *o);
+#if LJ_55
+LJ_FUNC uint64_t lj_meta_shift64(uint64_t x, int64_t sh, int arith);
+#endif
 
 #endif

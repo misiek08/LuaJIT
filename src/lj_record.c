@@ -6,6 +6,8 @@
 #define lj_record_c
 #define LUA_CORE
 
+#include <math.h>
+
 #include "lj_obj.h"
 
 #if LJ_HASJIT
@@ -1196,6 +1198,13 @@ ok:
 /* Convert number to int64 for Lua 5.3+ bit operators. Must be integral. */
 static TRef rec_bit55_toi64(jit_State *J, TRef tr)
 {
+#if LJ_HASFFI
+  if (tref_iscdata(tr)) {  /* int64_t cdata, see rec_isint55(). */
+    TRef trid = emitir(IRT(IR_FLOAD, IRT_U16), tr, IRFL_CDATA_CTYPEID);
+    emitir(IRTG(IR_EQ, IRT_INT), trid, lj_ir_kint(J, CTID_INT64));
+    return emitir(IRT(IR_FLOAD, IRT_I64), tr, IRFL_CDATA_INT64);
+  }
+#endif
   if (tref_isstr(tr))
     tr = emitir(IRTG(IR_STRTO, IRT_NUM), tr, 0);
   if (tref_isinteger(tr)) {
@@ -1215,28 +1224,95 @@ static TRef rec_bit55_toi64(jit_State *J, TRef tr)
   }
 }
 
-/* Record Lua 5.3+ bit operator on numbers (64 bit semantics). */
+/* Lua 5.5 integer operand: number or int64_t cdata. See lj_meta_bitop(). */
+static int rec_isint55(TRef tr, cTValue *tv)
+{
+#if LJ_HASFFI
+  if (tref_iscdata(tr)) return cdataV(tv)->ctypeid == CTID_INT64;
+#else
+  UNUSED(tv);
+#endif
+  return tref_isnumber(tr);
+}
+
+/* Get value of Lua 5.5 integer operand. Returns 0 if not an integer. */
+static int rec_bit55_val(cTValue *o, int64_t *v)
+{
+#if LJ_HASFFI
+  if (tviscdata(o)) {
+    *v = *(int64_t *)cdataptr(cdataV(o));
+    return 1;
+  }
+#endif
+  if (tvisint(o)) {
+    *v = intV(o);
+    return 1;
+  } else {
+    lua_Number n = numV(o);
+    if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0) ||
+	n != lj_vm_floor(n))
+      return 0;
+    *v = (int64_t)n;
+    return 1;
+  }
+}
+
+/* Convert result. Beyond +-2^53 it's an int64_t cdata, see meta_setint55. */
+static TRef rec_bit55_res(jit_State *J, TRef tr, int64_t r)
+{
+  const int64_t lim = (int64_t)1 << 53;
+  if (r > -lim && r < lim) {  /* Number. Guard for the exclusive range. */
+#if LJ_64
+    TRef tmp = emitir(IRT(IR_ADD, IRT_I64), tr, lj_ir_kint64(J, lim-1));
+    emitir(IRTG(IR_ULE, IRT_U64), tmp, lj_ir_kint64(J, 2*(uint64_t)lim-2));
+    return emitir(IRTN(IR_CONV), tr, (IRT_NUM<<5)|IRT_I64);
+#else
+    TRef tn = emitir(IRTN(IR_CONV), tr, (IRT_NUM<<5)|IRT_I64);
+    emitir(IRTG(IR_LT, IRT_NUM), tn, lj_ir_knum(J, (lua_Number)lim));
+    emitir(IRTG(IR_GT, IRT_NUM), tn, lj_ir_knum(J, -(lua_Number)lim));
+    return tn;
+#endif
+  }
+#if LJ_64 && LJ_HASFFI
+  if (r != lim && r != -lim && ctype_ctsG(J2G(J))) {  /* int64_t cdata. */
+    TRef tmp = emitir(IRT(IR_ADD, IRT_I64), tr, lj_ir_kint64(J, lim));
+    emitir(IRTG(IR_UGT, IRT_U64), tmp, lj_ir_kint64(J, 2*(uint64_t)lim));
+    return emitir(IRTG(IR_CNEWI, IRT_CDATA), lj_ir_kint(J, CTID_INT64), tr);
+  }
+#endif
+  lj_trace_err(J, LJ_TRERR_NYIBC);
+  return 0;
+}
+
+/* Record Lua 5.3+ bit operator on integers (64 bit semantics). */
 static TRef rec_bit55(jit_State *J, TRef rb, TRef rc,
 		      cTValue *rbv, cTValue *rcv, BCOp op)
 {
   TRef tr;
+  int64_t b, c, r;
+  if (!rec_bit55_val(rbv, &b) || !rec_bit55_val(rcv, &c))
+    lj_trace_err(J, LJ_TRERR_NYIBC);  /* The interpreter throws. */
+  lj_needsplit(J);
   if (op == BC_BNOT) {
     tr = emitir(IRT(IR_BNOT, IRT_I64), rec_bit55_toi64(J, rc), 0);
+    r = ~c;
   } else if (op <= BC_BXOR) {
     tr = emitir(IRT((int)op - (int)BC_BAND + (int)IR_BAND, IRT_I64),
 		rec_bit55_toi64(J, rb), rec_bit55_toi64(J, rc));
+    r = op == BC_BAND ? (b & c) : op == BC_BOR ? (b | c) : (b ^ c);
   } else {  /* Shifts. Only specialize to a shift count in range 0..63. */
-    lua_Number n = numberVnum(rcv);
     TRef sh;
-    UNUSED(rbv);
-    if (!(n >= 0 && n < 64)) lj_trace_err(J, LJ_TRERR_NYIBC);
+    if (!(c >= 0 && c < 64) || !tref_isnumber(rc))
+      lj_trace_err(J, LJ_TRERR_NYIBC);
     sh = lj_opt_narrow_toint(J, rc);  /* Guards for an integer. */
     if (!tref_isk(sh))
       emitir(IRTGI(IR_ULE), sh, lj_ir_kint(J, 63));
     tr = emitir(IRT((int)op - (int)BC_BSHL + (int)IR_BSHL, IRT_I64),
 		rec_bit55_toi64(J, rb), sh);
+    r = (int64_t)lj_meta_shift64((uint64_t)b, op == BC_BSHL ? c : -c,
+				 op == BC_BSAR);
   }
-  return emitir(IRTN(IR_CONV), tr, (IRT_NUM<<5)|IRT_I64);
+  return rec_bit55_res(J, tr, r);
 }
 #endif
 
@@ -2569,6 +2645,12 @@ void lj_record_ins(jit_State *J)
   /* -- Bit operators ----------------------------------------------------- */
 
   case BC_BNOT:
+#if LJ_55
+    if (rec_isint55(rc, rcv)) {
+      rc = rec_bit55(J, rc, rc, rcv, rcv, BC_BNOT);
+      break;
+    }
+#endif
 #if LJ_HASFFI
     if (tref_iscdata(rc)) {
       rc = recff_bit64_bitop(J, rc, 0, rcv, NULL, IR_BNOT);
@@ -2590,6 +2672,12 @@ void lj_record_ins(jit_State *J)
     break;
 
   case BC_BAND: case BC_BOR: case BC_BXOR:
+#if LJ_55
+    if (rec_isint55(rb, rbv) && rec_isint55(rc, rcv)) {
+      rc = rec_bit55(J, rb, rc, rbv, rcv, op);
+      break;
+    }
+#endif
 #if LJ_HASFFI
     if ((tref_iscdata(rb) || tref_iscdata(rc)) &&
 	(tref_isnumber(rb) || tref_iscdata(rb)) &&
@@ -2614,6 +2702,12 @@ void lj_record_ins(jit_State *J)
     break;
 
   case BC_BSHL: case BC_BSHR: case BC_BSAR:
+#if LJ_55
+    if (rec_isint55(rb, rbv) && rec_isint55(rc, rcv)) {
+      rc = rec_bit55(J, rb, rc, rbv, rcv, op);
+      break;
+    }
+#endif
 #if LJ_HASFFI
     if ((tref_isnumber(rb) || tref_iscdata(rb)) &&
 	(tref_isnumber(rc) || tref_iscdata(rc))) {
