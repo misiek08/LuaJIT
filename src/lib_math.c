@@ -13,6 +13,7 @@
 #include "lualib.h"
 
 #include "lj_obj.h"
+#include "lj_str.h"
 #include "lj_err.h"
 #include "lj_lib.h"
 #include "lj_vm.h"
@@ -191,6 +192,51 @@ LJLIB_CF(math_randomseed)
   return 0;
 }
 
+/* -- Lua 5.3+ integer functions ----------------------------------------- */
+
+/* Integers are emulated with integral numbers and 64 bit integer cdata. */
+
+LJLIB_CF(math_type)
+{
+  cTValue *o = lj_lib_checkany(L, 1);
+  int64_t v;
+  if (tvisnumber(o) || (LJ_HASFFI && tviscdata(o))) {
+    int r = lj_lib_toint64(L, o, &v, 0);
+    if (r > 0)
+      setstrV(L, L->top-1, lj_str_newlit(L, "integer"));
+    else if (r == 0 || !tviscdata(o))
+      setstrV(L, L->top-1, lj_str_newlit(L, "float"));
+    else
+      setnilV(L->top-1);
+  } else {
+    setnilV(L->top-1);
+  }
+  return 1;
+}
+
+LJLIB_CF(math_tointeger)
+{
+  cTValue *o = lj_lib_checkany(L, 1);
+  int64_t v;
+  if (lj_lib_toint64(L, o, &v, 1) > 0) {
+    if (tvisnumber(o) && !tvisstr(o))
+      copyTV(L, L->top-1, o);  /* Keep the number. It's exact. */
+    else
+      lj_lib_pushint64(L, v);
+  } else {
+    setnilV(L->top-1);
+  }
+  return 1;
+}
+
+LJLIB_CF(math_ult)
+{
+  uint64_t a = (uint64_t)lj_lib_checkint64(L, 1);
+  uint64_t b = (uint64_t)lj_lib_checkint64(L, 2);
+  setboolV(L->top-1, a < b);
+  return 1;
+}
+
 /* ------------------------------------------------------------------------ */
 
 #include "lj_libdef.h"
@@ -200,6 +246,17 @@ LUALIB_API int luaopen_math(lua_State *L)
   PRNGState *rs = (PRNGState *)lua_newuserdata(L, sizeof(PRNGState));
   lj_prng_seed_fixed(rs);
   LJ_LIB_REG(L, LUA_MATHLIBNAME, math);
+#if LJ_HASFFI
+  lj_lib_pushint64(L, (int64_t)U64x(7fffffff,ffffffff));
+  lua_setfield(L, -2, "maxinteger");
+  lj_lib_pushint64(L, (int64_t)U64x(80000000,00000000));
+  lua_setfield(L, -2, "mininteger");
+#else  /* Largest range of exact integers. */
+  lua_pushnumber(L, 9007199254740991.0);
+  lua_setfield(L, -2, "maxinteger");
+  lua_pushnumber(L, -9007199254740991.0);
+  lua_setfield(L, -2, "mininteger");
+#endif
   return 1;
 }
 

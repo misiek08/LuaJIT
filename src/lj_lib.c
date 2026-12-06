@@ -7,6 +7,7 @@
 #define LUA_CORE
 
 #include "lauxlib.h"
+#include "lualib.h"
 
 #include "lj_obj.h"
 #include "lj_gc.h"
@@ -14,10 +15,13 @@
 #include "lj_str.h"
 #include "lj_tab.h"
 #include "lj_func.h"
+#include "lj_state.h"
 #include "lj_bc.h"
 #include "lj_dispatch.h"
 #if LJ_HASFFI
 #include "lj_ctype.h"
+#include "lj_cdata.h"
+#include "lj_cconv.h"
 #endif
 #include "lj_vm.h"
 #include "lj_strscan.h"
@@ -257,6 +261,91 @@ int32_t lj_lib_optint(lua_State *L, int narg, int32_t def)
 {
   TValue *o = L->base + narg-1;
   return (o < L->top && !tvisnil(o)) ? lj_lib_checkint(L, narg) : def;
+}
+
+/* -- Lua 5.3+ integers ------------------------------------------------- */
+
+/*
+** LuaJIT has no integer subtype. Lua 5.3+ integers are emulated with
+** integral numbers and with 64 bit integer cdata (if the FFI is enabled).
+*/
+
+/* Get exact int64_t value of a number. Returns 0 if not integral. */
+static int lib_num2i64(lua_Number n, int64_t *v)
+{
+  if (n >= -9223372036854775808.0 && n < 9223372036854775808.0) {
+    int64_t i = (int64_t)n;
+    if ((lua_Number)i == n) { *v = i; return 1; }
+  }
+  return 0;
+}
+
+/* Convert a value to an int64_t integer (Lua 5.3+ semantics).
+** Returns 1 for success, 0 for non-integral numbers, -1 for other types.
+*/
+int lj_lib_toint64(lua_State *L, cTValue *o, int64_t *v, int strconv)
+{
+  TValue tmp;
+  if (tvisint(o)) {
+    *v = (int64_t)intV(o);
+    return 1;
+  } else if (tvisnum(o)) {
+    return lib_num2i64(numV(o), v);
+  } else if (strconv && tvisstr(o) && lj_strscan_num(strV(o), &tmp)) {
+    return lib_num2i64(numberVnum(&tmp), v);
+#if LJ_HASFFI
+  } else if (tviscdata(o)) {
+    CTState *cts = ctype_cts(L);
+    uint8_t *sp = (uint8_t *)cdataptr(cdataV(o));
+    CTypeID sid = cdataV(o)->ctypeid;
+    CType *s = ctype_get(cts, sid);
+    if (ctype_isref(s->info)) {
+      sp = *(uint8_t **)sp;
+      sid = ctype_cid(s->info);
+    }
+    s = ctype_raw(cts, sid);
+    if (ctype_isenum(s->info)) s = ctype_child(cts, s);
+    if (ctype_isinteger(s->info)) {  /* uint64_t keeps its bit pattern. */
+      lj_cconv_ct_ct(cts, ctype_get(cts, CTID_INT64), s, (uint8_t *)v, sp, 0);
+      return 1;
+    }
+#endif
+  }
+  UNUSED(L);
+  return -1;
+}
+
+/* Check for an argument with an exact int64_t value. */
+int64_t lj_lib_checkint64(lua_State *L, int narg)
+{
+  TValue *o = L->base + narg-1;
+  int64_t v = 0;
+  int r = o < L->top ? lj_lib_toint64(L, o, &v, 1) : -1;
+  if (r == 0)
+    lj_err_arg(L, narg, LJ_ERR_NOINTREP);
+  else if (r < 0)
+    lj_err_argt(L, narg, LUA_TNUMBER);
+  return v;
+}
+
+/* Push an int64_t integer. Uses int64_t cdata if not exact as a number. */
+void lj_lib_pushint64(lua_State *L, int64_t i)
+{
+  if (i >= -((int64_t)1 << 53) && i <= ((int64_t)1 << 53)) {
+    setint64V(L->top, i);
+  } else {
+#if LJ_HASFFI
+    GCcdata *cd;
+    lj_state_checkstack(L, LUA_MINSTACK);  /* For luaopen_ffi(). */
+    ctype_loadffi(L);
+    cd = lj_cdata_new_(L, CTID_INT64, 8);
+    *(int64_t *)cdataptr(cd) = i;
+    setcdataV(L, L->top, cd);
+#else
+    setnumV(L->top, (lua_Number)i);
+#endif
+  }
+  incr_top(L);
 }
 
 GCfunc *lj_lib_checkfunc(lua_State *L, int narg)

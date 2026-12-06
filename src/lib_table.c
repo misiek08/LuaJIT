@@ -267,7 +267,6 @@ LJLIB_CF(table_sort)
   return 0;
 }
 
-#if LJ_52
 LJLIB_PUSH("n")
 LJLIB_CF(table_pack)
 {
@@ -283,7 +282,16 @@ LJLIB_CF(table_pack)
   lj_gc_check(L);
   return 1;
 }
-#endif
+
+LJLIB_CF(table_create)
+{
+  int32_t a = lj_lib_checkint(L, 1);
+  int32_t h = lj_lib_optint(L, 2, 0);
+  if (a < 0 || a > LJ_MAX_ASIZE) lj_err_arg(L, 1, LJ_ERR_IDXRNG);
+  if (h < 0 || h > (1 << LJ_MAX_HBITS)) lj_err_arg(L, 2, LJ_ERR_IDXRNG);
+  lua_createtable(L, a, h);
+  return 1;
+}
 
 LJLIB_NOREG LJLIB_CF(table_new)		LJLIB_REC(.)
 {
@@ -316,10 +324,8 @@ static int luaopen_table_clear(lua_State *L)
 LUALIB_API int luaopen_table(lua_State *L)
 {
   LJ_LIB_REG(L, LUA_TABLIBNAME, table);
-#if LJ_52
   lua_getglobal(L, "unpack");
   lua_setfield(L, -2, "unpack");
-#endif
   lj_lib_prereg(L, LUA_TABLIBNAME ".new", luaopen_table_new, tabV(L->top-1));
   lj_lib_prereg(L, LUA_TABLIBNAME ".clear", luaopen_table_clear, tabV(L->top-1));
   return 1;

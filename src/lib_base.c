@@ -234,7 +234,6 @@ LJLIB_CF(rawequal)		LJLIB_REC(.)
   return 1;
 }
 
-#if LJ_52
 LJLIB_CF(rawlen)		LJLIB_REC(.)
 {
   cTValue *o = L->base;
@@ -246,7 +245,6 @@ LJLIB_CF(rawlen)		LJLIB_REC(.)
   setintV(L->top-1, len);
   return 1;
 }
-#endif
 
 LJLIB_CF(unpack)		LJLIB_REC(.)
 {
@@ -492,9 +490,37 @@ LJLIB_CF(gcinfo)
   return 1;
 }
 
+/* Lua 5.4/5.5 collectgarbage() options. LuaJIT is always incremental. */
+static int gc_luaopt(lua_State *L)
+{
+  global_State *g = G(L);
+  const char *s = strVdata(L->base);
+  if (!strcmp(s, "incremental") || !strcmp(s, "generational")) {
+    setstrV(L, L->top++, lj_str_newlit(L, "incremental"));
+    return 1;
+  } else if (!strcmp(s, "param")) {
+    GCstr *name = lj_lib_checkstr(L, 2);
+    int32_t val = lj_lib_optint(L, 3, -1);
+    const char *p = strdata(name);
+    MSize *pv;
+    if (!strcmp(p, "pause")) pv = &g->gc.pause;
+    else if (!strcmp(p, "stepmul")) pv = &g->gc.stepmul;
+    else if (!strcmp(p, "stepsize") || !strcmp(p, "minormul") ||
+	     !strcmp(p, "majorminor") || !strcmp(p, "minormajor")) pv = NULL;
+    else lj_err_argv(L, 2, LJ_ERR_INVOPTM, p);
+    setintV(L->top++, pv ? (int32_t)*pv : 0);
+    if (pv && val >= 0) *pv = (MSize)val;
+    return 1;
+  }
+  return 0;
+}
+
 LJLIB_CF(collectgarbage)
 {
-  int opt = lj_lib_checkopt(L, 1, LUA_GCCOLLECT,  /* ORDER LUA_GC* */
+  int opt;
+  if (L->base < L->top && tvisstr(L->base) && gc_luaopt(L))
+    return 1;
+  opt = lj_lib_checkopt(L, 1, LUA_GCCOLLECT,  /* ORDER LUA_GC* */
     "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul\1\377\11isrunning");
   int32_t data = lj_lib_optint(L, 2, 0);
   if (opt == LUA_GCCOUNT) {
@@ -576,6 +602,32 @@ LJLIB_CF(print)
     fwrite(str, 1, size, stdout);
   }
   putchar('\n');
+  return 0;
+}
+
+LJLIB_PUSH(0)  /* Upvalue: warnings are on (1) or off (0). */
+LJLIB_CF(warn)
+{
+  TValue *on = lj_lib_upvalue(L, 1);
+  int i, n = (int)(L->top - L->base);
+  lj_lib_checkstr(L, 1);
+  for (i = 2; i <= n; i++)
+    lj_lib_checkstr(L, i);
+  if (n == 1 && strV(L->base)->len > 0 && *strVdata(L->base) == '@') {
+    const char *s = strVdata(L->base);  /* Control message. */
+    if (!strcmp(s, "@on"))
+      setintV(on, 1);
+    else if (!strcmp(s, "@off"))
+      setintV(on, 0);
+    return 0;
+  }
+  if (numberVnum(on) != 0) {
+    fputs("Lua warning: ", stderr);
+    for (i = 0; i < n; i++)
+      fwrite(strVdata(L->base+i), 1, strV(L->base+i)->len, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+  }
   return 0;
 }
 
