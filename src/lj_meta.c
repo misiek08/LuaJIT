@@ -284,12 +284,15 @@ uint64_t lj_meta_shift64(uint64_t x, int64_t sh, int arith)
 }
 #endif
 
-#if LJ_55
+#if LJ_55 && LJ_HASFFI
 /* Lua 5.5 integer: number or int64_t cdata (for values beyond 2^53). */
 static LJ_AINLINE int meta_isint55(cTValue *o)
 {
-  return tvisnumber(o) ||
-	 (LJ_HASFFI && tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64);
+#if LJ_HASFFI
+  return tvisnumber(o) || (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64);
+#else
+  return tvisnumber(o);
+#endif
 }
 
 static int64_t meta_toint55(lua_State *L, cTValue *o)
