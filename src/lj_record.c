@@ -523,11 +523,10 @@ static void rec_for_loop(jit_State *J, const BCIns *fori, ScEvEntry *scev,
   }
 #if LJ_55
   if (!idx && init && t == IRT_INT && !scev->start &&
-      !tvisint(&tv[FORL_IDX])) {
-    idx = fori_load(J, ra+FORL_IDX, IRT_NUM, IRSLOAD_INHERIT + tc);
-    fori_nomzero(J, idx);
-    idx = fori_conv(J, idx, IRT_INT);
-  }
+      !tvisint(&tv[FORL_IDX]))  /* Check the start value before narrowing. */
+    fori_nomzero(J, emitir_raw(IRT(IR_SLOAD, IRT_NUM),
+			       (int32_t)J->baseslot+ra+FORL_IDX,
+			       IRSLOAD_READONLY));
 #endif
   if (!idx)
     idx = fori_load(J, ra+FORL_IDX, t,
