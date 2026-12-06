@@ -40,6 +40,10 @@ LJLIB_CF(debug_getmetatable)	LJLIB_REC(.)
 
 LJLIB_CF(debug_setmetatable)
 {
+#if LJ_55
+  if (!(L->base+1 < L->top && (tvistab(L->base+1) || tvisnil(L->base+1))))
+    lj_err_argtype(L, 2, "nil or table");
+#endif
   lj_lib_checktabornil(L, 2);
   L->top = L->base+2;
   lua_setmetatable(L, 1);
@@ -113,6 +117,10 @@ LJLIB_CF(debug_getinfo)
   int arg, opt_f = 0, opt_L = 0;
   lua_State *L1 = getthread(L, &arg);
   const char *options = luaL_optstring(L, arg+2, "flnSu");
+#if LJ_55
+  if (options[0] == '>')
+    lj_err_argv(L, arg+2, LJ_ERR_INVOPTM, ">");
+#endif
   if (lua_isnumber(L, arg+1)) {
     if (!lua_getstack(L1, (int)lua_tointeger(L, arg+1), (lua_Debug *)&ar)) {
       setnilV(L->top-1);
@@ -122,7 +130,11 @@ LJLIB_CF(debug_getinfo)
     options = lua_pushfstring(L, ">%s", options);
     setfuncV(L1, L1->top++, funcV(L->base+arg));
   } else {
+#if LJ_55
+    lj_err_argt(L, arg+1, LUA_TNUMBER);
+#else
     lj_err_arg(L, arg+1, LJ_ERR_NOFUNCL);
+#endif
   }
   if (!lj_debug_getinfo(L1, options, &ar, 1))
     lj_err_arg(L, arg+2, LJ_ERR_INVOPT);
@@ -148,6 +160,12 @@ LJLIB_CF(debug_getinfo)
       settabss(L, "name", ar.name);
       settabss(L, "namewhat", ar.namewhat);
       break;
+#if LJ_55
+    case 't':
+      settabsb(L, "istailcall", ar.istailcall);
+      settabsi(L, "extraargs", 0);
+      break;
+#endif
     case 'f': opt_f = 1; break;
     case 'L': opt_L = 1; break;
     default: break;
@@ -387,7 +405,8 @@ LJLIB_CF(debug_traceback)
   int arg;
   lua_State *L1 = getthread(L, &arg);
   const char *msg = lua_tostring(L, arg+1);
-  if (msg == NULL && L->top > L->base+arg)
+  if (msg == NULL && L->top > L->base+arg &&
+      !(LJ_55 && tvisnil(L->base+arg)))
     L->top = L->base+arg+1;
   else
     luaL_traceback(L, L1, msg, lj_lib_optint(L, arg+2, (L == L1)));

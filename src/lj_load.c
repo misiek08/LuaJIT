@@ -43,7 +43,12 @@ static TValue *cpparser(lua_State *L, lua_CFunction dummy, void *ud)
       if (c == (LJ_FR2 ? 'W' : 'X')) ls->fr2 = !LJ_FR2;
     }
     if (xmode) {
+#if LJ_55
+      lua_pushfstring(L, err2msg(LJ_ERR_XMODE), bc ? "binary" : "text",
+		      ls->mode);
+#else
       setstrV(L, L->top++, lj_err_str(L, LJ_ERR_XMODE));
+#endif
       lj_err_throw(L, LUA_ERRSYNTAX);
     }
   }

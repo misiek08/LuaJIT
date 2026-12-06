@@ -24,6 +24,9 @@ typedef struct lj_Debug {
   /* Extended fields. Only valid if lj_debug_getinfo() is called with ext = 1.*/
   int nparams;
   int isvararg;
+#if LJ_55
+  int istailcall;
+#endif
 } lj_Debug;
 
 LJ_FUNC cTValue *lj_debug_frame(lua_State *L, int level, int *size);
@@ -41,6 +44,9 @@ LJ_FUNC void lj_debug_addloc(lua_State *L, const char *msg,
 LJ_FUNC void lj_debug_pushloc(lua_State *L, GCproto *pt, BCPos pc);
 LJ_FUNC int lj_debug_getinfo(lua_State *L, const char *what, lj_Debug *ar,
 			     int ext);
+#if LJ_55
+LJ_FUNC int lj_debug_globalname(lua_State *L);
+#endif
 #if LJ_HASPROFILE
 LJ_FUNC void lj_debug_dumpstack(lua_State *L, SBuf *sb, const char *fmt,
 				int depth);

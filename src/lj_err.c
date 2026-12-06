@@ -10,6 +10,7 @@
 #include "lj_err.h"
 #include "lj_debug.h"
 #include "lj_str.h"
+#include "lj_tab.h"
 #include "lj_func.h"
 #include "lj_state.h"
 #include "lj_frame.h"
@@ -980,6 +981,13 @@ void LJ_FASTCALL lj_err_stkov(lua_State *L)
 {
   if (L->status == LUA_ERRERR)
     lj_err_err(L);
+#if LJ_55
+  if (frame_islua(L->base-1)) {  /* Lua 5.5 reports the calling location. */
+    cTValue *frame = L->base-1;
+    lj_debug_addloc(L, err2msg(LJ_ERR_STKOV), frame_prevl(frame), frame);
+    lj_err_run(L);
+  }
+#endif
   lj_debug_addloc(L, err2msg(LJ_ERR_STKOV), L->base-1, NULL);
   lj_err_run(L);
 }
@@ -1032,6 +1040,60 @@ LJ_NOINLINE void lj_err_lex(lua_State *L, GCstr *src, const char *tok,
   lj_err_throw(L, LUA_ERRSYNTAX);
 }
 
+#if LJ_55
+/* Get the type name of an object, honouring the __name metafield. */
+static const char *err_objtypename(lua_State *L, cTValue *o)
+{
+  GCtab *mt = tvistab(o) ? tabref(tabV(o)->metatable) :
+	      tvisudata(o) ? tabref(udataV(o)->metatable) : NULL;
+  if (mt) {
+    cTValue *tv = lj_tab_getstr(mt, lj_str_newlit(L, "__name"));
+    if (tv && tvisstr(tv)) return strVdata(tv);
+  }
+  return lj_typename(o);
+}
+
+/* Deduce the kind and name of a stack slot of the current Lua function. */
+static const char *err_varinfo(lua_State *L, cTValue *o, const char **name)
+{
+  if (curr_funcisL(L)) {
+    GCproto *pt = curr_proto(L);
+    if (o >= L->base && o < L->base + pt->framesize)
+      return lj_debug_slotname(pt, cframe_Lpc(L) - 1, (BCReg)(o-L->base),
+			       name);
+  }
+  return NULL;
+}
+
+/* Typecheck error for operands. */
+LJ_NOINLINE void lj_err_optype(lua_State *L, cTValue *o, ErrMsg opm)
+{
+  const char *tname = err_objtypename(L, o);
+  const char *oname = NULL;
+  const char *kind = err_varinfo(L, o, &oname);
+  if (kind)
+    lj_err_msgv(L, LJ_ERR_BADOPRT, err2msg(opm), tname, kind, oname);
+  lj_err_msgv(L, LJ_ERR_BADOPRV, err2msg(opm), tname);
+}
+
+/* Error for a number without an integer representation. */
+LJ_NOINLINE void lj_err_nointrep(lua_State *L, cTValue *o)
+{
+  const char *oname = NULL;
+  const char *kind = err_varinfo(L, o, &oname);
+  if (kind)
+    lj_err_msgv(L, LJ_ERR_NOINTREPV, kind, oname);
+  lj_err_msg(L, LJ_ERR_NOINTREP);
+}
+
+/* Typecheck error for ordered comparisons. */
+LJ_NOINLINE void lj_err_comp(lua_State *L, cTValue *o1, cTValue *o2)
+{
+  const char *t1 = err_objtypename(L, o1);
+  const char *t2 = err_objtypename(L, o2);
+  lj_err_msgv(L, strcmp(t1, t2) ? LJ_ERR_BADCMPT : LJ_ERR_BADCMPV, t1, t2);
+}
+#else
 /* Typecheck error for operands. */
 LJ_NOINLINE void lj_err_optype(lua_State *L, cTValue *o, ErrMsg opm)
 {
@@ -1056,6 +1118,7 @@ LJ_NOINLINE void lj_err_comp(lua_State *L, cTValue *o1, cTValue *o2)
   lj_err_msgv(L, t1 == t2 ? LJ_ERR_BADCMPV : LJ_ERR_BADCMPT, t1, t2);
   /* This assumes the two "boolean" entries are commoned by the C compiler. */
 }
+#endif
 
 /* Typecheck error for __call. */
 LJ_NOINLINE void lj_err_optype_call(lua_State *L, TValue *o)
@@ -1066,13 +1129,48 @@ LJ_NOINLINE void lj_err_optype_call(lua_State *L, TValue *o)
   */
   const BCIns *pc = cframe_Lpc(L);
   if (((ptrdiff_t)pc & FRAME_TYPE) != FRAME_LUA) {
+#if LJ_55
+    const char *tname = err_objtypename(L, o);
+#else
     const char *tname = lj_typename(o);
+#endif
     setframe_gc(o, obj2gco(L), LJ_TTHREAD);
     if (LJ_FR2) o++;
     setframe_pc(o, pc);
     L->top = L->base = o+1;
+#if LJ_55
+    if (frame_iscont(o) && !frame_iscont_fficb(o) &&
+	isluafunc(frame_func(frame_prevd(o)))) {
+      /* Metamethod called by a Lua function. Name it like Lua 5.5. */
+      MMS mm = bcmode_mm(bc_op(frame_contpc(o)[-1]));
+      if (mm != MM_call && mm != MM__MAX) {
+	const char *msg = lj_strfmt_pushf(L, err2msg(LJ_ERR_BADOPRT),
+	  err2msg(LJ_ERR_OPCALL), tname, "metamethod",
+	  strdata(mmname_str(G(L), mm)) + 2);
+	lj_debug_addloc(L, msg, frame_prevd(o), o);
+	lj_err_run(L);
+      }
+    }
+#endif
     lj_err_msgv(L, LJ_ERR_BADCALL, tname);
   }
+#if LJ_55
+  if (curr_funcisL(L)) {
+    /* Lua 5.5 names the object by the calling instruction first. */
+    const char *name = NULL, *kind = NULL;
+    BCOp op = bc_op(pc[-1]);
+    MMS mm = bcmode_mm(op);
+    if (op == BC_ITERC || op == BC_ITERN) {
+      kind = name = "for iterator";
+    } else if (mm != MM_call && mm != MM__MAX) {
+      kind = "metamethod";
+      name = strdata(mmname_str(G(L), mm)) + 2;
+    }
+    if (kind)
+      lj_err_msgv(L, LJ_ERR_BADOPRT, err2msg(LJ_ERR_OPCALL),
+		  err_objtypename(L, o), kind, name);
+  }
+#endif
   lj_err_optype(L, o, LJ_ERR_OPCALL);
 }
 
@@ -1131,6 +1229,12 @@ LJ_NORET LJ_NOINLINE static void err_argmsg(lua_State *L, int narg,
   const char *ftype = lj_debug_funcname(L, L->base - 1, &fname);
   if (narg < 0 && narg > LUA_REGISTRYINDEX)
     narg = (int)(L->top - L->base) + narg + 1;
+#if LJ_55
+  if (!ftype) {  /* Search the loaded modules for a name. */
+    setfuncV(L, L->top, frame_func(L->base - 1)); incr_top(L);
+    if (lj_debug_globalname(L)) fname = strVdata(L->top - 1);
+  }
+#endif
   if (ftype && ftype[3] == 'h' && --narg == 0)  /* Check for "method". */
     msg = lj_strfmt_pushf(L, err2msg(LJ_ERR_BADSELF), fname, msg);
   else
@@ -1172,7 +1276,12 @@ LJ_NOINLINE void lj_err_argtype(lua_State *L, int narg, const char *xname)
     }
   } else {
     TValue *o = narg < 0 ? L->top + narg : L->base + narg-1;
+#if LJ_55
+    tname = o >= L->top ? lj_obj_typename[0] :
+	    tvislightud(o) ? "light userdata" : err_objtypename(L, o);
+#else
     tname = o < L->top ? lj_typename(o) : lj_obj_typename[0];
+#endif
   }
   msg = lj_strfmt_pushf(L, err2msg(LJ_ERR_BADTYPE), xname, tname);
   err_argmsg(L, narg, msg);

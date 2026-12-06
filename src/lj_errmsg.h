@@ -24,12 +24,22 @@ ERRDEF(NEXTIDX,	"invalid key to " LUA_QL("next"))
 
 /* Metamethod resolving. */
 ERRDEF(BADCALL,	"attempt to call a %s value")
+#if LJ_55
+ERRDEF(BADOPRT,	"attempt to %s a %s value (%s " LUA_QS ")")
+#else
 ERRDEF(BADOPRT,	"attempt to %s %s " LUA_QS " (a %s value)")
+#endif
 ERRDEF(BADOPRV,	"attempt to %s a %s value")
 ERRDEF(BADCMPT,	"attempt to compare %s with %s")
 ERRDEF(BADCMPV,	"attempt to compare two %s values")
+#if LJ_55
+ERRDEF(BADSTRAR,	"attempt to %s a " LUA_QS " with a " LUA_QS)
+ERRDEF(GETLOOP,	LUA_QL("__index") " chain too long; possible loop")
+ERRDEF(SETLOOP,	LUA_QL("__newindex") " chain too long; possible loop")
+#else
 ERRDEF(GETLOOP,	"loop in gettable")
 ERRDEF(SETLOOP,	"loop in settable")
+#endif
 ERRDEF(OPCALL,	"call")
 ERRDEF(OPINDEX,	"index")
 ERRDEF(OPARITH,	"perform arithmetic on")
@@ -44,6 +54,9 @@ ERRDEF(BADTYPE,	"%s expected, got %s")
 ERRDEF(BADVAL,	"invalid value")
 ERRDEF(NOVAL,	"value expected")
 ERRDEF(NOINTREP,	"number has no integer representation")
+#if LJ_55
+ERRDEF(NOINTREPV,	"number (%s " LUA_QS ") has no integer representation")
+#endif
 ERRDEF(NOCORO,	"coroutine expected")
 ERRDEF(NOTABN,	"nil or table expected")
 ERRDEF(NOLFUNC,	"Lua function expected")
@@ -59,7 +72,11 @@ ERRDEF(FORBAD,	"bad " LUA_QL("for") " %s (number expected, got %s)")
 
 /* C API checks. */
 ERRDEF(NOENV,	"no calling environment")
+#if LJ_55
+ERRDEF(CYIELD,	"attempt to yield across a C-call boundary")
+#else
 ERRDEF(CYIELD,	"attempt to yield across C-call boundary")
+#endif
 ERRDEF(BADLU,	"bad light userdata pointer")
 ERRDEF(NOGCMM,	"bad action while in __gc metamethod")
 #if LJ_TARGET_WINDOWS
@@ -71,7 +88,11 @@ ERRDEF(ASSERT,	"assertion failed!")
 ERRDEF(PROTMT,	"cannot change a protected metatable")
 ERRDEF(UNPACK,	"too many results to unpack")
 ERRDEF(RDRSTR,	"reader function must return a string")
+#if LJ_55
+ERRDEF(PRTOSTR,	LUA_QL("__tostring") " must return a string")
+#else
 ERRDEF(PRTOSTR,	LUA_QL("tostring") " must return a string to " LUA_QL("print"))
+#endif
 ERRDEF(NUMRNG,	"number out of range")
 ERRDEF(IDXRNG,	"index out of range")
 ERRDEF(BASERNG,	"base out of range")
@@ -95,6 +116,13 @@ ERRDEF(IOCLFL,	"attempt to use a closed file")
 ERRDEF(IOSTDCL,	"standard file is closed")
 ERRDEF(OSUNIQF,	"unable to generate a unique filename")
 ERRDEF(OSDATEF,	"field " LUA_QS " missing in date table")
+#if LJ_55
+ERRDEF(OSDATEI,	"field " LUA_QS " is not an integer")
+ERRDEF(OSDATEB,	"field " LUA_QS " is out-of-bound")
+ERRDEF(OSDATEC,	"invalid conversion specifier " LUA_QL("%%%s"))
+ERRDEF(IOOPEN,	"cannot open file " LUA_QS " (%s)")
+ERRDEF(IOMODE,	"invalid mode")
+#endif
 ERRDEF(STRDUMP,	"unable to dump given function")
 ERRDEF(STRSLC,	"string slice too long")
 ERRDEF(STRPATB,	"missing " LUA_QL("[") " after " LUA_QL("%f") " in pattern")
@@ -106,7 +134,18 @@ ERRDEF(STRPATX,	"pattern too complex")
 ERRDEF(STRCAPI,	"invalid capture index")
 ERRDEF(STRCAPN,	"too many captures")
 ERRDEF(STRCAPU,	"unfinished capture")
+#if LJ_55
+ERRDEF(STRFMT,	"invalid conversion " LUA_QS " to " LUA_QL("format"))
+ERRDEF(STRFMTS,	"invalid conversion specification: " LUA_QS)
+ERRDEF(STRFMTL,	"invalid format (too long)")
+ERRDEF(STRFMTQ,	"specifier " LUA_QL("%q") " cannot have modifiers")
+ERRDEF(STRFMTN,	"no value")
+ERRDEF(STRFMTLIT,	"value has no literal form")
+ERRDEF(STRREP,	"resulting string too large")
+ERRDEF(VALRNG,	"value out of range")
+#else
 ERRDEF(STRFMT,	"invalid option " LUA_QS " to " LUA_QL("format"))
+#endif
 ERRDEF(STRGSRV,	"invalid replacement value (a %s)")
 ERRDEF(PACKNOINT,	"number has no integer representation")
 ERRDEF(PACKISZ,	"integral size (%d) out of limits [1,%d]")
@@ -138,7 +177,11 @@ ERRDEF(NOJIT,	"JIT compiler permanently disabled by build option")
 ERRDEF(JITOPT,	"unknown or malformed optimization flag " LUA_QS)
 
 /* Lexer/parser errors. */
+#if LJ_55
+ERRDEF(XMODE,	"attempt to load a %s chunk (mode is " LUA_QS ")")
+#else
 ERRDEF(XMODE,	"attempt to load chunk with wrong mode")
+#endif
 ERRDEF(XNEAR,	"%s near " LUA_QS)
 ERRDEF(XLINES,	"chunk has too many lines")
 ERRDEF(XLEVELS,	"chunk has too many syntax levels")

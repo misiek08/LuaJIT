@@ -114,6 +114,17 @@ static int report(lua_State *L, int status)
 
 static int traceback(lua_State *L)
 {
+#if LJ_55
+  const char *msg = lua_tostring(L, 1);
+  if (msg == NULL) {  /* Non-string error object? Try metamethod. */
+    if (luaL_callmeta(L, 1, "__tostring") && lua_type(L, -1) == LUA_TSTRING)
+      return 1;  /* Use the result of the metamethod as the message. */
+    msg = lua_pushfstring(L, "(error object is a %s value)",
+			  luaL_typename(L, 1));
+  }
+  luaL_traceback(L, L, msg, 1);
+  return 1;
+#else
   if (!lua_isstring(L, 1)) { /* Non-string error object? Try metamethod. */
     if (lua_isnoneornil(L, 1) ||
 	!luaL_callmeta(L, 1, "__tostring") ||
@@ -123,6 +134,7 @@ static int traceback(lua_State *L)
   }
   luaL_traceback(L, L, lua_tostring(L, 1), 1);
   return 1;
+#endif
 }
 
 static int docall(lua_State *L, int narg, int clear)

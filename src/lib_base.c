@@ -47,10 +47,12 @@ LJLIB_ASM(assert)		LJLIB_REC(.)
   lj_lib_checkany(L, 1);
   if (L->top == L->base+1)
     lj_err_caller(L, LJ_ERR_ASSERT);
-  else if (tvisstr(L->base+1) || tvisnumber(L->base+1))
+  else if (tvisstr(L->base+1) || (!LJ_55 && tvisnumber(L->base+1)))
     lj_err_callermsg(L, strdata(lj_lib_checkstr(L, 2)));
-  else
-    lj_err_run(L);
+#if LJ_55
+  L->top = L->base+2;  /* The message is the error object. */
+#endif
+  lj_err_run(L);
   return FFH_UNREACHABLE;
 }
 
@@ -151,10 +153,24 @@ LJLIB_ASM(ipairs)		LJLIB_REC(xpairs 1)
 LJLIB_ASM_(getmetatable)	LJLIB_REC(.)
 /* Recycle the lj_lib_checkany(L, 1) from assert. */
 
+#if LJ_55
+/* Lua 5.5 type error for the metatable argument. */
+static void base_checkmt(lua_State *L, int narg)
+{
+  TValue *o = L->base + narg-1;
+  if (!(o < L->top && (tvistab(o) || tvisnil(o))))
+    lj_err_argtype(L, narg, "nil or table");
+}
+#endif
+
 LJLIB_ASM(setmetatable)		LJLIB_REC(.)
 {
   GCtab *t = lj_lib_checktab(L, 1);
-  GCtab *mt = lj_lib_checktabornil(L, 2);
+  GCtab *mt;
+#if LJ_55
+  base_checkmt(L, 2);
+#endif
+  mt = lj_lib_checktabornil(L, 2);
   if (!tvisnil(lj_meta_lookup(L, L->base, MM_metatable)))
     lj_err_caller(L, LJ_ERR_PROTMT);
   setgcref(t->metatable, obj2gco(mt));
@@ -173,7 +189,11 @@ LJLIB_ASM(setmetatable)		LJLIB_REC(.)
 static int base_setmetatable_cf(lua_State *L)
 {
   GCtab *t = lj_lib_checktab(L, 1);
-  GCtab *mt = lj_lib_checktabornil(L, 2);
+  GCtab *mt;
+#if LJ_55
+  base_checkmt(L, 2);
+#endif
+  mt = lj_lib_checktabornil(L, 2);
   if (!tvisnil(lj_meta_lookup(L, L->base, MM_metatable)))
     lj_err_caller(L, LJ_ERR_PROTMT);
   setgcref(t->metatable, obj2gco(mt));
@@ -274,6 +294,10 @@ LJLIB_CF(rawlen)		LJLIB_REC(.)
   int32_t len;
   if (L->top > o && tvisstr(o))
     len = (int32_t)strV(o)->len;
+#if LJ_55
+  else if (!(L->top > o && tvistab(o)))
+    lj_err_argtype(L, 1, "table or string");
+#endif
   else
     len = (int32_t)lj_tab_len(lj_lib_checktab(L, 1));
   setintV(L->top-1, len);
@@ -359,10 +383,15 @@ LJLIB_ASM(tonumber)		LJLIB_REC(.)
     }
 #endif
   } else {
-    const char *p = strdata(lj_lib_checkstr(L, 1));
+    const char *p;
     char *ep;
     unsigned int neg = 0;
     unsigned long long ul;
+#if LJ_55
+    if (!(L->base < L->top && tvisstr(L->base)))
+      lj_err_argt(L, 1, LUA_TSTRING);
+#endif
+    p = strdata(lj_lib_checkstr(L, 1));
     if (base < 2 || base > 36)
       lj_err_arg(L, 2, LJ_ERR_BASERNG);
     while (lj_char_isspace((unsigned char)(*p))) p++;
@@ -409,7 +438,8 @@ LJLIB_CF(error)
 {
   int32_t level = lj_lib_optint(L, 2, 1);
   lua_settop(L, 1);
-  if (lua_isstring(L, 1) && level > 0) {
+  if ((LJ_55 ? lua_type(L, 1) == LUA_TSTRING : lua_isstring(L, 1)) &&
+      level > 0) {
     luaL_where(L, level);
     lua_pushvalue(L, 1);
     lua_concat(L, 2);
@@ -419,6 +449,10 @@ LJLIB_CF(error)
 
 LJLIB_ASM(pcall)		LJLIB_REC(.)
 {
+#if LJ_55
+  if (curr_func(L)->c.ffid == FF_xpcall)
+    lj_lib_checkfunc(L, 2);  /* Lua 5.5 checks the handler first. */
+#endif
   lj_lib_checkany(L, 1);
   lj_lib_checkfunc(L, 2);  /* For xpcall only. */
   return FFH_UNREACHABLE;

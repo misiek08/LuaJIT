@@ -75,7 +75,11 @@ LJLIB_ASM(string_char)		LJLIB_REC(.)
   for (i = 1; i <= nargs; i++) {
     int32_t k = lj_lib_checkint(L, i);
     if (!checku8(k))
+#if LJ_55
+      lj_err_arg(L, i, LJ_ERR_VALRNG);
+#else
       lj_err_arg(L, i, LJ_ERR_BADVAL);
+#endif
     buf[i-1] = (char)k;
   }
   setstrV(L, L->base-1-LJ_FR2, lj_str_new(L, buf, (size_t)nargs));
@@ -96,6 +100,11 @@ LJLIB_CF(string_rep)		LJLIB_REC(.)
   int32_t rep = lj_lib_checkint(L, 2);
   GCstr *sep = lj_lib_optstr(L, 3);
   SBuf *sb = lj_buf_tmp_(L);
+#if LJ_55
+  if (rep > 0 && ((uint64_t)s->len + (sep ? sep->len : 0)) * (uint64_t)rep >
+		 LJ_MAX_STR)
+    lj_err_caller(L, LJ_ERR_STRREP);
+#endif
   if (sep && rep > 1) {
     GCstr *s2 = lj_buf_cat2str(L, sep, s);
     lj_buf_reset(sb);
@@ -146,6 +155,10 @@ LJLIB_CF(string_dump)
   }
   sb = lj_buf_tmp_(L);  /* Assumes lj_bcwrite() doesn't use tmpbuf. */
   L->top = L->base+1;
+#if LJ_55
+  if (!pt)
+    lj_err_arg(L, 1, LJ_ERR_NOLFUNC);
+#endif
   if (!pt || lj_bcwrite(L, pt, writer_buf, sb, flags))
     lj_err_caller(L, LJ_ERR_STRDUMP);
   setstrV(L, L->top-1, lj_buf_str(L, sb));
