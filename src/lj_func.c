@@ -18,6 +18,10 @@
 #include "lj_bc.h"
 #include "lj_meta.h"
 #include "lj_state.h"
+#if LJ_55
+#include "lj_debug.h"
+#include <string.h>
+#endif
 
 /* -- Prototypes ---------------------------------------------------------- */
 
@@ -387,6 +391,40 @@ GCfunc *lj_func_newL_empty(lua_State *L, GCproto *pt, GCtab *env)
   fn->l.nupvalues = (uint8_t)nuv;
   return fn;
 }
+
+#if LJ_55
+/* Lua 5.2+: find the _ENV upvalue of a Lua function. Returns -1 if none. */
+int32_t lj_func_envuv(GCfunc *fn)
+{
+  GCproto *pt = funcproto(fn);
+  uint32_t i;
+  for (i = 0; i < fn->l.nupvalues; i++) {
+    const char *name = lj_debug_uvname(pt, i);
+    if (name[0] == '_' && !strcmp(name, "_ENV")) return (int32_t)i;
+  }
+  return -1;
+}
+
+/* Set the environment of a Lua function, i.e. its fenv and the value of its
+** upvalue uvidx (if >= 0), which is replaced by a new upvalue. So, unlike
+** an assignment to a shared _ENV, this only affects this function.
+*/
+void lj_func_setenv(lua_State *L, GCfunc *fn, cTValue *env, int32_t uvidx)
+{
+  if (tvistab(env)) {
+    setgcref(fn->l.env, obj2gco(tabV(env)));
+    lj_gc_objbarrier(L, obj2gco(fn), tabV(env));
+  }
+  if (uvidx >= 0 && uvidx < (int32_t)fn->l.nupvalues) {
+    GCupval *uv = func_emptyuv(L);
+    uv->immutable = 0;
+    uv->dhash = gco2uv(gcref(fn->l.uvptr[uvidx]))->dhash;
+    copyTV(L, &uv->tv, env);  /* NOBARRIER: The GCupval is new. */
+    setgcref(fn->l.uvptr[uvidx], obj2gco(uv));
+    lj_gc_objbarrier(L, obj2gco(fn), obj2gco(uv));
+  }
+}
+#endif
 
 /* Do a GC check and create a new Lua function with inherited upvalues. */
 GCfunc *lj_func_newL_gc(lua_State *L, GCproto *pt, GCfuncL *parent)

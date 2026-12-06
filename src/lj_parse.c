@@ -476,6 +476,10 @@ static BCPos bcemit_INS(FuncState *fs, BCIns ins)
 
 /* -- Bytecode emitter for expressions ------------------------------------ */
 
+#if LJ_55
+static void expr_global(FuncState *fs, ExpDesc *e);
+#endif
+
 /* Discharge non-constant expression to any register. */
 static void expr_discharge(FuncState *fs, ExpDesc *e)
 {
@@ -483,7 +487,13 @@ static void expr_discharge(FuncState *fs, ExpDesc *e)
   if (e->k == VUPVAL) {
     ins = BCINS_AD(BC_UGET, 0, e->u.s.info);
   } else if (e->k == VGLOBAL) {
+#if LJ_55
+    expr_global(fs, e);  /* Lua 5.2+: _ENV.name */
+    expr_discharge(fs, e);
+    return;
+#else
     ins = BCINS_AD(BC_GGET, 0, const_str(fs, e));
+#endif
   } else if (e->k == VENV) {  /* Load function environment. */
     ins = BCINS_AD(BC_ISTYPE, 0, ~LJ_TUPVAL+1);  /* See lj_meta_istype(). */
     fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
@@ -682,7 +692,20 @@ static void bcemit_store(FuncState *fs, ExpDesc *var, ExpDesc *e)
       ins = BCINS_AD(BC_USETV, var->u.s.info, expr_toanyreg(fs, e));
   } else if (var->k == VGLOBAL) {
     BCReg ra = expr_toanyreg(fs, e);
+#if LJ_55
+    ExpDesc v;
+    v = *var;
+    expr_global(fs, &v);  /* Lua 5.2+: _ENV.name = e */
+    if ((int32_t)v.u.s.aux < 0) {
+      ins = BCINS_ABC(BC_TSETS, ra, v.u.s.info, ~v.u.s.aux);
+    } else {
+      ins = BCINS_ABC(BC_TSETV, ra, v.u.s.info, v.u.s.aux);
+      bcreg_free(fs, v.u.s.aux);
+    }
+    bcreg_free(fs, v.u.s.info);
+#else
     ins = BCINS_AD(BC_GSET, ra, const_str(fs, var));
+#endif
   } else if (var->k == VENV) {  /* Set function environment. */
     BCReg ra = expr_toanyreg(fs, e);
     ins = BCINS_AD(BC_ISTYPE, ra, ~LJ_TTRACE+1);  /* See lj_meta_istype(). */
@@ -1392,6 +1415,12 @@ static MSize var_lookup(LexState *ls, ExpDesc *e, GCstr *name)
 	  fs->nuv = nuv + 1;
 	  puvtmp = &fs->uvtmp[nuv];  /* Set below. */
 	  fs = fs->prev;  /* Continue in parent. */
+#if LJ_55
+	  if (!fs) {  /* Upvalue _ENV of the main chunk. */
+	    *puvtmp = vidx;
+	    return vidx;
+	  }
+#endif
 	  lj_assertLS(fs != NULL, "variable hash chain broken");
 	  if (vidx >= fs->vbase) {  /* Local in that function. */
 	    *puvtmp = vidx;
@@ -1415,6 +1444,10 @@ static MSize var_lookup(LexState *ls, ExpDesc *e, GCstr *name)
     vidx = v->prev;
   }
 global:
+#if LJ_55
+  expr_init(e, VGLOBAL, 0);  /* See expr_global(). */
+  e->u.sval = name;
+#else
   if (name == ls->envname) {  /* Implicit _ENV. */
     expr_init(e, VENV, 0);
   } else if (var_findlocal(ls, ls->envname) != VINDEX_NONE) {
@@ -1428,8 +1461,26 @@ global:
     expr_init(e, VGLOBAL, 0);
     e->u.sval = name;
   }
+#endif
   return VINDEX_NONE;
 }
+
+#if LJ_55
+/* Lua 5.2+: convert a global variable to an indexed _ENV variable. */
+static void expr_global(FuncState *fs, ExpDesc *e)
+{
+  LexState *ls = fs->ls;
+  VarIndex ghead = ls->ghead;
+  ExpDesc key;
+  expr_init(&key, VKSTR, 0);
+  key.u.sval = e->u.sval;
+  ls->ghead = VINDEX_NONE;  /* Global declarations don't apply to _ENV. */
+  var_lookup(ls, e, ls->envname);  /* Always found, see lj_parse(). */
+  ls->ghead = ghead;
+  expr_toanyreg(fs, e);
+  expr_index(fs, e, &key);
+}
+#endif
 
 /* Check for const variable assignment. */
 static void var_assign(LexState *ls, ExpDesc *e)
@@ -2805,7 +2856,9 @@ static void parse_tbc(LexState *ls, BCReg reg)
 {
   FuncState *fs = ls->fs;
   BCIns ins = fs->bcbase[fs->pc-1].ins;
-  if (bc_op(ins) == BC_GGET && bc_a(ins) == reg)  /* Reserved for 'global'. */
+  if ((bc_op(ins) == BC_GGET ||
+       (LJ_55 && (bc_op(ins) == BC_TGETS || bc_op(ins) == BC_TGETV))) &&
+      bc_a(ins) == reg)  /* Reserved for 'global'. See lj_meta_istype(). */
     bcemit_AD(fs, BC_MOV, reg, reg);
   /* Check the value and register it. See lj_meta_istype(). */
   bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);
@@ -2930,9 +2983,22 @@ static void global_store(FuncState *fs, GCstr *name, ExpDesc *e)
   bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);  /* See lj_meta_istype(). */
   fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
   bcreg_free(fs, reg);
+#if LJ_55
+  expr_init(&v, VGLOBAL, 0);
+  v.u.sval = name;
+  expr_global(fs, &v);
+  if ((int32_t)v.u.s.aux < 0) {
+    bcemit_ABC(fs, BC_TSETS, ra, v.u.s.info, ~v.u.s.aux);
+  } else {
+    bcemit_ABC(fs, BC_TSETV, ra, v.u.s.info, v.u.s.aux);
+    bcreg_free(fs, v.u.s.aux);
+  }
+  bcreg_free(fs, v.u.s.info);
+#else
   expr_init(&v, VKSTR, 0);
   v.u.sval = name;
   bcemit_AD(fs, BC_GSET, ra, const_str(fs, &v));
+#endif
 }
 
 /* Parse 'global' statement (Lua 5.5). */
@@ -3264,7 +3330,17 @@ static int predict_next(LexState *ls, FuncState *fs, BCPos pc)
     break;
   case BC_UGET:
     name = gco2str(gcref(ls->vstack[fs->uvmap[bc_d(ins)]].name));
+#if LJ_55
+    if (name == ls->envname && pc+1 < fs->pc &&
+	bc_op(fs->bcbase[pc+1].ins) == BC_TGETS)  /* _ENV.pairs */
+      return predict_next(ls, fs, pc+1);
+#endif
     break;
+#if LJ_55
+  case BC_TGETS:
+    ins = BCINS_AD(BC_GGET, 0, bc_c(ins));
+    /* fallthrough */
+#endif
   case BC_GGET:
     /* There's no inverse index (yet), so lookup the strings. */
     o = lj_tab_getstr(fs->kt, lj_str_newlit(ls->L, "pairs"));
@@ -3520,6 +3596,25 @@ GCproto *lj_parse(LexState *ls)
   memset(ls->vhash, 0xff, sizeof(ls->vhash));
   fs_init(ls, &fs);
   ls->envname = lj_parse_keepstr(ls, "_ENV", 4);  /* Anchored in main kt. */
+#if LJ_55
+  {  /* Lua 5.2+: pseudo variable for the _ENV upvalue of the main chunk. */
+    VarInfo *v;
+    VarHash hash = var_hash(ls->envname);
+    ExpDesc e;
+    if (ls->sizevstack == 0)
+      lj_mem_growvec(L, ls->vstack, ls->sizevstack, LJ_MAX_VSTACK, VarInfo);
+    v = &ls->vstack[0];
+    setgcref(v->name, obj2gco(ls->envname));
+    v->startpc = v->endpc = 0;
+    v->slot = 0;
+    v->info = 0;
+    v->prev = ls->vhash[hash];
+    ls->vhash[hash] = 0;
+    ls->vtop = 1;
+    fs.vbase = 1;
+    var_lookup(ls, &e, ls->envname);  /* Make it upvalue #0. */
+  }
+#endif
   fs.maxline = fs.minline = 0;
   fs.numparams = 0;
   fs.bcbase = NULL;
@@ -3535,7 +3630,13 @@ GCproto *lj_parse(LexState *ls)
   pt = fs_finish(ls);
   L->top--;  /* Drop chunkname. */
   lj_assertL(fs.prev == NULL && ls->fs == NULL, "mismatched frame nesting");
+#if LJ_55
+  lj_assertL(pt->sizeuv == 1, "toplevel proto needs one upvalue");
+  /* The _ENV upvalue is set by lj_load(). It's immutable unless assigned. */
+  proto_uv(pt)[0] = (ls->vstack[0].info & VSTACK_VAR_RW) ? 0 : PROTO_UV_IMMUTABLE;
+#else
   lj_assertL(pt->sizeuv == 0, "toplevel proto has upvalues");
+#endif
   return pt;
 }
 

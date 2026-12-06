@@ -389,6 +389,7 @@ static int bcwrite_needlua55(GCproto *pt)
 {
   BCIns *bc = proto_bc(pt);
   MSize i;
+  if (LJ_55 && pt->sizeuv > 0) return 1;  /* Needs _ENV upvalue from loader. */
   for (i = 1; i < pt->sizebc; i++) {
     BCOp op = bc_op(bc[i]);
     if (op == BC_IDIV) return 1;

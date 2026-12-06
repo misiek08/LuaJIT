@@ -200,6 +200,15 @@ LJLIB_CF(getfenv)		LJLIB_REC(.)
     if (LJ_FR2) o--;
   }
   fn = &gcval(o)->fn;
+#if LJ_55
+  if (isluafunc(fn)) {  /* Lua 5.2+: the value of the _ENV upvalue. */
+    int32_t i = lj_func_envuv(fn);
+    if (i >= 0) {
+      copyTV(L, L->top++, uvval(&gcref(fn->l.uvptr[i])->uv));
+      return 1;
+    }
+  }
+#endif
   settabV(L, L->top++, isluafunc(fn) ? tabref(fn->l.env) : tabref(L->env));
   return 1;
 }
@@ -226,6 +235,9 @@ LJLIB_CF(setfenv)
   fn = &gcval(o)->fn;
   if (!isluafunc(fn))
     lj_err_caller(L, LJ_ERR_SETFENV);
+#if LJ_55
+  lj_func_setenv(L, fn, L->base+1, lj_func_envuv(fn));
+#endif
   setgcref(fn->l.env, obj2gco(t));
   lj_gc_objbarrier(L, obj2gco(fn), t);
   setfuncV(L, L->top++, fn);
@@ -422,6 +434,12 @@ static int load_aux(lua_State *L, int status, int envarg)
     ** Set environment table for top-level function.
     ** Don't do this for non-native bytecode, which returns a prototype.
     */
+#if LJ_55
+    int hasenv = (envarg < 0);  /* Lua 5.2+: env (even nil) sets 1st upvalue. */
+    if (hasenv) envarg = -envarg;
+    if (hasenv && tvisfunc(L->top-1))
+      lj_func_setenv(L, funcV(L->top-1), L->base+envarg-1, 0);
+#endif
     if (tvistab(L->base+envarg-1) && tvisfunc(L->top-1)) {
       GCfunc *fn = funcV(L->top-1);
       GCtab *t = tabV(L->base+envarg-1);
@@ -439,11 +457,11 @@ LJLIB_CF(loadfile)
 {
   GCstr *fname = lj_lib_optstr(L, 1);
   GCstr *mode = lj_lib_optstr(L, 2);
-  int status;
+  int status, envarg = (LJ_55 && L->base+2 < L->top) ? -3 : 3;
   lua_settop(L, 3);  /* Ensure env arg exists. */
   status = luaL_loadfilex(L, fname ? strdata(fname) : NULL,
 			  mode ? strdata(mode) : NULL);
-  return load_aux(L, status, 3);
+  return load_aux(L, status, envarg);
 }
 
 static const char *reader_func(lua_State *L, void *ud, size_t *size)
@@ -469,7 +487,7 @@ LJLIB_CF(load)
 {
   GCstr *name = lj_lib_optstr(L, 2);
   GCstr *mode = lj_lib_optstr(L, 3);
-  int status;
+  int status, envarg = (LJ_55 && L->base+3 < L->top) ? -4 : 4;
   if (L->base < L->top &&
       (tvisstr(L->base) || tvisnumber(L->base) || tvisbuf(L->base))) {
     const char *s;
@@ -493,7 +511,7 @@ LJLIB_CF(load)
     status = lua_loadx(L, reader_func, NULL, name ? strdata(name) : "=(load)",
 		       mode ? strdata(mode) : NULL);
   }
-  return load_aux(L, status, 4);
+  return load_aux(L, status, envarg);
 }
 
 LJLIB_CF(loadstring)

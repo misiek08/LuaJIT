@@ -945,6 +945,13 @@ LUA_API void lua_getfenv(lua_State *L, int idx)
 {
   cTValue *o = index2adr_check(L, idx);
   if (tvisfunc(o)) {
+#if LJ_55
+    GCfunc *fn = funcV(o);
+    int32_t i = isluafunc(fn) ? lj_func_envuv(fn) : -1;
+    if (i >= 0)  /* Lua 5.2+: the value of the _ENV upvalue. */
+      copyTV(L, L->top, uvval(&gcref(fn->l.uvptr[i])->uv));
+    else
+#endif
     settabV(L, L->top, tabref(funcV(o)->c.env));
   } else if (tvisudata(o)) {
     settabV(L, L->top, tabref(udataV(o)->env));
@@ -1147,6 +1154,10 @@ LUA_API int lua_setfenv(lua_State *L, int idx)
   lj_checkapi(tvistab(L->top-1), "top stack slot is not a table");
   t = tabV(L->top-1);
   if (tvisfunc(o)) {
+#if LJ_55
+    if (isluafunc(funcV(o)))  /* Lua 5.2+: replace the _ENV upvalue, too. */
+      lj_func_setenv(L, funcV(o), L->top-1, lj_func_envuv(funcV(o)));
+#endif
     setgcref(funcV(o)->c.env, obj2gco(t));
   } else if (tvisudata(o)) {
     setgcref(udataV(o)->env, obj2gco(t));

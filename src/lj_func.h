@@ -30,6 +30,11 @@ LJ_FUNC MSize lj_func_tbcmove(lua_State *L, lua_State *co);
 /* Functions (closures). */
 LJ_FUNC GCfunc *lj_func_newC(lua_State *L, MSize nelems, GCtab *env);
 LJ_FUNC GCfunc *lj_func_newL_empty(lua_State *L, GCproto *pt, GCtab *env);
+#if LJ_55
+LJ_FUNC int32_t lj_func_envuv(GCfunc *fn);
+LJ_FUNC void lj_func_setenv(lua_State *L, GCfunc *fn, cTValue *env,
+			    int32_t uvidx);
+#endif
 LJ_FUNCA GCfunc *lj_func_newL_gc(lua_State *L, GCproto *pt, GCfuncL *parent);
 LJ_FUNC void LJ_FASTCALL lj_func_free(global_State *g, GCfunc *c);
 

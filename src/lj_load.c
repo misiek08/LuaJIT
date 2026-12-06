@@ -50,6 +50,10 @@ static TValue *cpparser(lua_State *L, lua_CFunction dummy, void *ud)
   pt = bc ? lj_bcread(ls) : lj_parse(ls);
   if (ls->fr2 == LJ_FR2) {
     fn = lj_func_newL_empty(L, pt, tabref(L->env));
+#if LJ_55
+    if (pt->sizeuv > 0)  /* Lua 5.2+: the first upvalue holds the environment. */
+      settabV(L, uvval(&gcref(fn->l.uvptr[0])->uv), tabref(L->env));
+#endif
     /* Don't combine above/below into one statement. */
     setfuncV(L, L->top++, fn);
   } else {

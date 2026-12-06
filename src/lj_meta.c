@@ -677,11 +677,16 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
     const BCIns *pc = cframe_pc(cframe_raw(L->cframe));
     /* The saved PC points to the ISTYPE or to the instruction after it. */
     if (!(bc_op(*pc) == BC_ISTYPE && bc_a(*pc) == ra)) pc--;
-    if (bc_op(pc[-1]) == BC_GGET && bc_a(pc[-1]) == ra) {
+    if ((bc_op(pc[-1]) == BC_GGET ||
+	 (LJ_55 && (bc_op(pc[-1]) == BC_TGETS || bc_op(pc[-1]) == BC_TGETV))) &&
+	bc_a(pc[-1]) == ra) {
       /* Initialization of a declared global, which must be undefined. */
       GCproto *pt = funcproto(curr_func(L));
-      GCstr *name = gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_d(pc[-1])));
-      lj_err_msgv(L, LJ_ERR_XGDEF, strdata(name));
+      cTValue *k = L->base + bc_c(pc[-1]);  /* BC_TGETV: key in register. */
+      GCstr *name = bc_op(pc[-1]) == BC_TGETV ? (tvisstr(k) ? strV(k) : NULL) :
+		    gco2str(proto_kgc(pt, ~(ptrdiff_t)(bc_op(pc[-1]) == BC_GGET ?
+					 bc_d(pc[-1]) : bc_c(pc[-1]))));
+      lj_err_msgv(L, LJ_ERR_XGDEF, name ? strdata(name) : "?");
     }
     if (!tvisfalse(o)) {
       if (tvisnil(lj_meta_lookup(L, o, MM_close))) {
