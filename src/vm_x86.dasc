@@ -1383,7 +1383,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  mov SAVE_PC, PC
   |  call extern lj_meta_bitop	// (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
   |  mov BASE, L:RB->base
-  |  jmp ->cont_nop
+  |  // NULL (finished) or TValue * (metamethod) returned in eax (RC).
+  |  test RC, RC
+  |  jz ->cont_nop
+  |  jmp ->vmeta_binop
   |
   |//-- Call metamethod ----------------------------------------------------
   |
@@ -4187,6 +4190,25 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
 
   /* -- Bit ops ----------------------------------------------------------- */
 
+    |.macro ins_bitop_slow
+    |  ins_A  // Really ins_ABC. RB = dst, RC = src1, RA = src2
+    |  mov RB, RA
+    |  movzx RA, RCL	// Really src2 (C).
+    |  movzx RC, RCH	// Really src1 (B).
+    |  jmp ->vmeta_bitop
+    |.endmacro
+
+#if LJ_55
+  /* Lua 5.3+ bit operator semantics are handled by lj_meta_bitop(). */
+  case BC_BNOT:
+    |  ins_AD  // RA = dst, RD = src
+    |  jmp ->vmeta_bnot
+    break;
+  case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+    |  ins_bitop_slow
+    break;
+#else
   case BC_BNOT:
     |  ins_AD	// RA = dst, RD = src
     |.if DUALNUM
@@ -4266,6 +4288,10 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     break;
   case BC_BSAR:
     |  ins_bitop sar, 1
+    break;
+#endif
+  case BC_IDIV:
+    |  ins_bitop_slow
     break;
 
   /* -- Constant ops ------------------------------------------------------ */
@@ -4430,6 +4456,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  cmp dword L:RB->openupval, 0
     |  je >1
     |  mov L:RB->base, BASE
+    |  mov SAVE_PC, PC
     |  lea FCARG2, [BASE+RA*8]		// Caveat: FCARG2 == BASE
     |  mov L:FCARG1, L:RB		// Caveat: FCARG1 == RA
     |  call extern lj_func_closeuv@8	// (lua_State *L, TValue *level)

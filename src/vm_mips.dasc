@@ -998,7 +998,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  sw TMP0, ARG5
   |  call_intern lj_meta_bitop  // (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
   |.  move CARG1, L
-  |  b ->cont_nop
+  |  // Returns NULL (finished) or TValue * (metamethod).
+  |  beqz CRET1, ->cont_nop
+  |.  nop
+  |  b ->vmeta_binop
   |.  nop
   |
   |//-- Call metamethod ----------------------------------------------------
@@ -3907,6 +3910,30 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
 
   /* -- Bit ops ----------------------------------------------------------- */
 
+    |.macro ins_bitop_slow
+    |  // RA = dst*8, RB = src1*8, RC = src2*8
+    |  decode_RB8a RB, INS
+    |  decode_RB8b RB
+    |   decode_RDtoRC8 RC, RD
+    |  addu RB, BASE, RB
+    |   addu RC, BASE, RC
+    |  b ->vmeta_bitop
+    |.  addu RA, BASE, RA
+    |.endmacro
+
+#if LJ_55
+  /* Lua 5.3+ bit operator semantics are handled by lj_meta_bitop(). */
+  case BC_BNOT:
+    |  // RA = dst*8, RD = src*8
+    |  addu RB, BASE, RD
+    |  b ->vmeta_bnot
+    |.  addu RA, BASE, RA
+    break;
+  case BC_BAND: case BC_BOR: case BC_BXOR:
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+    |  ins_bitop_slow
+    break;
+#else
   case BC_BNOT:
     |  // RA = dst*8, RD = src*8
     |  addu RB, BASE, RD
@@ -3959,6 +3986,10 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     break;
   case BC_BSAR:
     |  ins_bitop srav
+    break;
+#endif
+  case BC_IDIV:
+    |  ins_bitop_slow
     break;
 
   /* -- Constant ops ------------------------------------------------------ */
@@ -4154,6 +4185,8 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |   sw BASE, L->base
     |  beqz TMP2, >1
     |.  move CARG1, L
+    |  sw PC, SAVE_PC
+    |  sw MULTRES, SAVE_MULTRES
     |  call_intern lj_func_closeuv	// (lua_State *L, TValue *level)
     |.  addu CARG2, BASE, RA
     |  lw BASE, L->base

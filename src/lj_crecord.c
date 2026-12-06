@@ -1372,6 +1372,10 @@ static TRef crec_arith_int64(jit_State *J, TRef *sp, CType **s, MMS mm)
     TRef tr;
     MSize i;
     IROp op;
+    if (mm == MM_idiv) {  /* NYI: 64 bit floor division. */
+      setintV(&J->errinfo, BC_IDIV);
+      lj_trace_err_info(J, LJ_TRERR_NYIBC);
+    }
     lj_needsplit(J);
     if (((s[0]->info & CTF_UNSIGNED) && s[0]->size == 8) ||
 	((s[1]->info & CTF_UNSIGNED) && s[1]->size == 8)) {

@@ -212,6 +212,18 @@ static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 	*up = lj_carith_powu64(u0, u1);
       break;
     case MM_unm: *up = ~u0+1u; break;
+    case MM_idiv:
+      if (id == CTID_INT64) {
+	int64_t a = (int64_t)u0, b = (int64_t)u1;
+	int64_t q = lj_carith_divi64(a, b);
+	if (b != 0 && q != (int64_t)U64x(80000000,00000000) &&
+	    a != q*b && ((a ^ b) < 0))
+	  q--;  /* Round towards -inf. */
+	*up = (uint64_t)q;
+      } else {
+	*up = lj_carith_divu64(u0, u1);
+      }
+      break;
     default:
       lj_assertL(0, "bad metamethod %d", mm);
       break;

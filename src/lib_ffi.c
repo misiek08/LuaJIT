@@ -278,6 +278,11 @@ LJLIB_CF(ffi_meta___unm)	LJLIB_REC(cdata_arith MM_unm)
 }
 /* End of contiguous ORDER MM. */
 
+LJLIB_CF(ffi_meta___idiv)	LJLIB_REC(cdata_arith MM_idiv)
+{
+  return ffi_arith(L);
+}
+
 LJLIB_CF(ffi_meta___tostring)
 {
   GCcdata *cd = ffi_checkcdata(L, 1);

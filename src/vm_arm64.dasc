@@ -938,7 +938,9 @@ static void build_subroutines(BuildCtx *ctx)
   |   mov CARG1, L
   |    str PC, SAVE_PC
   |  bl extern lj_meta_bitop  // (lua_State *L, TValue *ra,*rb,*rc, BCReg op)
-  |  b ->cont_nop
+  |  // Returns NULL (finished) or TValue * (metamethod).
+  |  cbz CRET1, ->cont_nop
+  |  b ->vmeta_binop
   |
   |//-- Call metamethod ----------------------------------------------------
   |
@@ -2932,6 +2934,18 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_BXOR:
     |  ins_bitop eor
     break;
+    |.macro ins_bitop_slow
+    |  decode_RB RB, INS
+    |   and RC, RC, #255
+    |  b ->vmeta_bitop
+    |.endmacro
+
+#if LJ_55
+  /* Lua 5.3+ shift semantics are handled by lj_meta_bitop(). */
+  case BC_BSHL: case BC_BSHR: case BC_BSAR:
+    |  ins_bitop_slow
+    break;
+#else
   case BC_BSHL:
     |  ins_bitop lsl
     break;
@@ -2940,6 +2954,10 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     break;
   case BC_BSAR:
     |  ins_bitop asr
+    break;
+#endif
+  case BC_IDIV:
+    |  ins_bitop_slow
     break;
 
   /* -- Constant ops ------------------------------------------------------ */
@@ -3096,6 +3114,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |    str BASE, L->base
     |   sub PC, RC, #0x20000
     |  cbz CARG3, >1
+    |  str PC, SAVE_PC
     |  mov CARG1, L
     |  add CARG2, BASE, RA, lsl #3
     |  bl extern lj_func_closeuv	// (lua_State *L, TValue *level)

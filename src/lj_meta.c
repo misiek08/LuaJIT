@@ -9,6 +9,8 @@
 #define lj_meta_c
 #define LUA_CORE
 
+#include <math.h>
+
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
@@ -239,73 +241,171 @@ TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
   }
 }
 
-/* Helper for bit operators. No bitop metamethods in v2.1. */
-void lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc, BCReg op)
+#if LJ_55
+/* Convert number to int64_t. Lua 5.3+ semantics: must be an exact integer. */
+static int64_t meta_num2i64(lua_State *L, lua_Number n)
 {
+  if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0) ||
+      n != lj_vm_floor(n))
+    lj_err_msg(L, LJ_ERR_NOINTREP);
+  return (int64_t)n;
+}
+
+/* Lua 5.3+ shift semantics. Shift left for sh > 0, right for sh < 0. */
+static uint64_t meta_shift64(uint64_t x, int64_t sh, int arith)
+{
+  if (sh == (int64_t)U64x(80000000,00000000))  /* Negated -2^63 wraps. */
+    sh = 64;
+  if (sh <= -64 || sh >= 64)
+    return (arith && sh < 0 && (int64_t)x < 0) ? ~(uint64_t)0 : 0;
+  else if (sh >= 0)
+    return x << sh;
+  else if (arith)
+    return (uint64_t)((int64_t)x >> -sh);
+  else
+    return x >> -sh;
+}
+#endif
+
+/* Check whether an operand is a valid bit operator operand. */
+static LJ_AINLINE int meta_isbitop(cTValue *o)
+{
+  return tvisnumber(o) || (LJ_HASFFI && tviscdata(o));
+}
+
+/* Helper for bit operators and floor division. Coercion, metamethods. */
+TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
+		      BCReg op)
+{
+  MMS mm = bcmode_mm(op);
+  cTValue *mo;
+  if (op == BC_IDIV) {  /* Floor division. */
+    TValue tempb, tempc;
+    cTValue *b, *c;
+    if ((b = str2num(rb, &tempb)) != NULL &&
+	(c = str2num(rc, &tempc)) != NULL) {  /* Try coercion first. */
+      setnumV(ra, lj_vm_floor(numV(b) / numV(c)));
+      return NULL;
+    }
+    mo = lj_meta_lookup(L, rb, mm);
+    if (tvisnil(mo)) {
+      mo = lj_meta_lookup(L, rc, mm);
+      if (tvisnil(mo)) {
+	if (str2num(rb, &tempb) == NULL) rc = rb;
+	lj_err_optype(L, rc, LJ_ERR_OPARITH);
+	return NULL;  /* unreachable */
+      }
+    }
+    return mmcall(L, lj_cont_ra, mo, rb, rc);
+  }
+  if (!meta_isbitop(rb) || !meta_isbitop(rc)) {  /* Try metamethods. */
+    mo = mm == MM____ ? niltv(L) : lj_meta_lookup(L, rb, mm);
+    if (tvisnil(mo) && mm != MM____) mo = lj_meta_lookup(L, rc, mm);
+    if (tvisnil(mo)) {
+      lj_err_optype(L, meta_isbitop(rb) ? rc : rb, LJ_ERR_OPBIT);
+      return NULL;  /* unreachable */
+    }
+    return mmcall(L, lj_cont_ra, mo, rb, rc);
+  }
 #if LJ_HASFFI
-  CTypeID id = 0, id_ignore = 0;
-  uint64_t b = lj_carith_checkbit64(L, rb, &id);
-  uint64_t c = lj_carith_checkbit64(L, rc, op >= BC_BSHL ? &id_ignore : &id);
-  if (id) {
-    if (tvisnum(rb)) {
-      b = id == CTID_UINT64 ? lj_num2u64(numV(rb)) : (uint64_t)lj_num2i64(numV(rb));
+  {
+    CTypeID id = 0, id_ignore = 0;
+    uint64_t b, c;
+#if LJ_55
+    if (!tviscdata(rb) && !tviscdata(rc)) {  /* Lua 5.3+ 64 bit semantics. */
+      b = (uint64_t)meta_num2i64(L, numberVnum(rb));
+      c = (uint64_t)meta_num2i64(L, numberVnum(rc));
+      switch (op) {
+      case BC_BNOT: b = ~b; break;
+      case BC_BAND: b &= c; break;
+      case BC_BOR: b |= c; break;
+      case BC_BXOR: b ^= c; break;
+      case BC_BSHL: b = meta_shift64(b, (int64_t)c, 0); break;
+      case BC_BSHR: b = meta_shift64(b, (int64_t)(0-c), 0); break;
+      default:
+	lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
+	b = meta_shift64(b, (int64_t)(0-c), 1);
+	break;
+      }
+      setint64V(ra, (int64_t)b);
+      return NULL;
     }
-    if (tvisnum(rc)) {
-      c = id == CTID_UINT64 ? lj_num2u64(numV(rc)) : (uint64_t)lj_num2i64(numV(rc));
-    }
-  }
-  switch (op) {
-  case BC_BNOT: b = ~b; break;
-  case BC_BAND: b &= c; break;
-  case BC_BOR: b |= c; break;
-  case BC_BXOR: b ^= c; break;
-  default:
+#endif
+    b = lj_carith_checkbit64(L, rb, &id);
+    c = lj_carith_checkbit64(L, rc, op >= BC_BSHL ? &id_ignore : &id);
     if (id) {
-      b = lj_carith_shift64(b, (int32_t)c, op-BC_BSHL);
-    } else if (op == BC_BSHL) {
-      b = (uint64_t)((uint32_t)b << ((uint32_t)c & 31));
-    } else if (op == BC_BSHR) {
-      b = (uint64_t)((uint32_t)b >> ((uint32_t)c & 31));
-    } else {
-      lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
-      b = (uint64_t)(uint32_t)((int32_t)b >> ((uint32_t)c & 31));
+      if (tvisnum(rb)) {
+	b = id == CTID_UINT64 ? lj_num2u64(numV(rb)) : (uint64_t)lj_num2i64(numV(rb));
+      }
+      if (tvisnum(rc)) {
+	c = id == CTID_UINT64 ? lj_num2u64(numV(rc)) : (uint64_t)lj_num2i64(numV(rc));
+      }
     }
-    break;
-  }
-  if (id) {
-    GCcdata *cd = lj_cdata_new_(L, id, 8);
-    *(uint64_t *)cdataptr(cd) = b;
-    setcdataV(L, ra, cd);
-  } else {
-    setintV(ra, (int32_t)b);
+    switch (op) {
+    case BC_BNOT: b = ~b; break;
+    case BC_BAND: b &= c; break;
+    case BC_BOR: b |= c; break;
+    case BC_BXOR: b ^= c; break;
+    default:
+      if (id) {
+	b = lj_carith_shift64(b, (int32_t)c, op-BC_BSHL);
+      } else if (op == BC_BSHL) {
+	b = (uint64_t)((uint32_t)b << ((uint32_t)c & 31));
+      } else if (op == BC_BSHR) {
+	b = (uint64_t)((uint32_t)b >> ((uint32_t)c & 31));
+      } else {
+	lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
+	b = (uint64_t)(uint32_t)((int32_t)b >> ((uint32_t)c & 31));
+      }
+      break;
+    }
+    if (id) {
+      GCcdata *cd = lj_cdata_new_(L, id, 8);
+      *(uint64_t *)cdataptr(cd) = b;
+      setcdataV(L, ra, cd);
+    } else {
+      setintV(ra, (int32_t)b);
+    }
+    return NULL;
   }
 #else
-#if LJ_DUALNUM
-  uint32_t b = 0, c = 0;
-  if (tvisint(rb)) b = (uint32_t)intV(rb);
-  else if (tvisnum(rb)) b = (uint32_t)lj_num2bit(numV(rb));
-  else goto err;
-  if (tvisint(rc)) c = (uint32_t)intV(rc);
-  else if (tvisnum(rc)) c = (uint32_t)lj_num2bit(numV(rc));
-  else goto err;
-  switch (op) {
-  case BC_BNOT: b = ~b; break;
-  case BC_BAND: b &= c; break;
-  case BC_BOR: b |= c; break;
-  case BC_BXOR: b ^= c; break;
-  case BC_BSHL: b <<= (c & 31); break;
-  case BC_BSHR: b >>= (c & 31); break;
-  case BC_BSAR: b = (uint32_t)((int32_t)b >> (c & 31)); break;
-  default:
-    lj_assertL(0, "bad bytecode op %d", op);
-    break;
-  }
-  setintV(ra, (int32_t)b);
-  return;
-err:
+  {
+#if LJ_55
+    uint64_t b = (uint64_t)meta_num2i64(L, numberVnum(rb));
+    uint64_t c = (uint64_t)meta_num2i64(L, numberVnum(rc));
+    switch (op) {
+    case BC_BNOT: b = ~b; break;
+    case BC_BAND: b &= c; break;
+    case BC_BOR: b |= c; break;
+    case BC_BXOR: b ^= c; break;
+    case BC_BSHL: b = meta_shift64(b, (int64_t)c, 0); break;
+    case BC_BSHR: b = meta_shift64(b, (int64_t)(0-c), 0); break;
+    default:
+      lj_assertL(op == BC_BSAR, "bad bytecode op %d", op);
+      b = meta_shift64(b, (int64_t)(0-c), 1);
+      break;
+    }
+    setint64V(ra, (int64_t)b);
+#else
+    uint32_t b, c;
+    b = tvisint(rb) ? (uint32_t)intV(rb) : (uint32_t)lj_num2bit(numV(rb));
+    c = tvisint(rc) ? (uint32_t)intV(rc) : (uint32_t)lj_num2bit(numV(rc));
+    switch (op) {
+    case BC_BNOT: b = ~b; break;
+    case BC_BAND: b &= c; break;
+    case BC_BOR: b |= c; break;
+    case BC_BXOR: b ^= c; break;
+    case BC_BSHL: b <<= (c & 31); break;
+    case BC_BSHR: b >>= (c & 31); break;
+    case BC_BSAR: b = (uint32_t)((int32_t)b >> (c & 31)); break;
+    default:
+      lj_assertL(0, "bad bytecode op %d", op);
+      break;
+    }
+    setintV(ra, (int32_t)b);
 #endif
-  UNUSED(ra); UNUSED(op);
-  lj_err_optype(L, tvisnumber(rb) ? rc : rb, LJ_ERR_OPARITH);
+    return NULL;
+  }
 #endif
 }
 

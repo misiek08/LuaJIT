@@ -726,7 +726,16 @@ extern void *LJ_WIN_LOADLIBA(const char *path);
 #define LJ_UNWIND_JIT		0
 #endif
 
-/* Compatibility with Lua 5.1 vs. 5.2. */
+/* Compatibility with Lua 5.1 vs. 5.2-5.5. */
+#ifdef LUAJIT_ENABLE_LUA55COMPAT
+#define LJ_55			1
+#ifndef LUAJIT_ENABLE_LUA52COMPAT
+#define LUAJIT_ENABLE_LUA52COMPAT
+#endif
+#else
+#define LJ_55			0
+#endif
+
 #ifdef LUAJIT_ENABLE_LUA52COMPAT
 #define LJ_52			1
 #else

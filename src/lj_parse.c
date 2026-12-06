@@ -9,6 +9,8 @@
 #define lj_parse_c
 #define LUA_CORE
 
+#include <math.h>
+
 #include "lj_obj.h"
 #include "lj_gc.h"
 #include "lj_err.h"
@@ -86,11 +88,13 @@ typedef struct ExpDesc {
 #define EXPR_F_NONAV		0x04	/* Disallow safe navigation. */
 #define EXPR_F_RET1		0x08	/* Return a single expr. */
 
+#if !LJ_55
 static LJ_AINLINE int32_t expr_bitV(ExpDesc *e)
 {
   TValue *o = expr_numtv(e);
   return tvisint(o) ? intV(o) : lj_num2bit(numV(o));
 }
+#endif
 
 /* Initialize expression. */
 static LJ_AINLINE void expr_init(ExpDesc *e, ExpKind k, uint32_t info)
@@ -167,6 +171,7 @@ typedef struct FuncState {
 typedef enum BinOpr {
   OPR_ADD, OPR_SUB, OPR_MUL, OPR_DIV, OPR_MOD, OPR_POW,  /* ORDER ARITH */
   OPR_BAND, OPR_BOR, OPR_BXOR, OPR_BSHL, OPR_BSHR, OPR_BSAR, /* ORDER BIT */
+  OPR_IDIV,
   OPR_CONCAT,
   OPR_NE, OPR_EQ,
   OPR_LT, OPR_GE, OPR_LE, OPR_GT,
@@ -821,9 +826,64 @@ static int foldarith(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
   return 1;
 }
 
+#if LJ_55
+/* Get exact int64_t value of a numeric constant. Fails for non-integers. */
+static int expr_i64V(ExpDesc *e, int64_t *v)
+{
+  lua_Number n = expr_numberV(e);
+  if (n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
+      n == lj_vm_floor(n)) {
+    *v = (int64_t)n;
+    return 1;
+  }
+  return 0;  /* Leave it to the runtime to throw an error. */
+}
+
+/* Lua 5.3+ shift semantics. Shift left for sh > 0, right for sh < 0. */
+static uint64_t fold_shift64(uint64_t x, int64_t sh, int arith)
+{
+  if (sh <= -64 || sh >= 64)
+    return (arith && sh < 0 && (int64_t)x < 0) ? ~(uint64_t)0 : 0;
+  else if (sh >= 0)
+    return x << sh;
+  else if (arith)
+    return (uint64_t)((int64_t)x >> -sh);
+  else
+    return x >> -sh;
+}
+
+/* Set numeric constant from int64_t value. */
+static void expr_seti64(ExpDesc *e, int64_t k)
+{
+  if (k == (int64_t)(int32_t)k)
+    setintV(&e->u.nval, (int32_t)k);
+  else
+    setnumV(&e->u.nval, (lua_Number)k);
+}
+#endif
+
 /* Try constant-folding of bit operators. */
 static int foldbitop(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
 {
+#if LJ_55
+  int64_t k1, k2;
+  if (expr_isnumk_nojump(e1) && expr_isnumk_nojump(e2) &&
+      expr_i64V(e1, &k1) && expr_i64V(e2, &k2)) {
+    uint64_t u = (uint64_t)k1;
+    switch (opr) {
+    case OPR_BAND: u &= (uint64_t)k2; break;
+    case OPR_BOR: u |= (uint64_t)k2; break;
+    case OPR_BXOR: u ^= (uint64_t)k2; break;
+    case OPR_BSHL: u = fold_shift64(u, k2, 0); break;
+    case OPR_BSHR: u = fold_shift64(u, k2 == (int64_t)U64x(80000000,00000000) ? 64 : -k2, 0); break;
+    case OPR_BSAR: u = fold_shift64(u, k2 == (int64_t)U64x(80000000,00000000) ? 64 : -k2, 1); break;
+    default: lj_assertX(0, "bad OPR %d", opr); break;
+    }
+    expr_seti64(e1, (int64_t)u);
+    return 1;
+  }
+  return 0;
+#else
   if (expr_isnumk_nojump(e1) && expr_isnumk_nojump(e2)) {
     int32_t k1 = expr_bitV(e1), k2 = expr_bitV(e2);
     switch (opr) {
@@ -839,6 +899,30 @@ static int foldbitop(BinOpr opr, ExpDesc *e1, ExpDesc *e2)
     return 1;
   }
   return 0;
+#endif
+}
+
+/* Try constant-folding of floor division. */
+static int foldidiv(ExpDesc *e1, ExpDesc *e2)
+{
+  TValue o;
+  lua_Number n;
+  if (!expr_isnumk_nojump(e1) || !expr_isnumk_nojump(e2)) return 0;
+  n = expr_numberV(e2);
+  if (n == 0) return 0;  /* Avoid folding to +-inf or NaN. */
+  n = lj_vm_floor(expr_numberV(e1) / n);
+  setnumV(&o, n);
+  if (tvisnan(&o) || tvismzero(&o)) return 0;  /* Avoid NaN and -0 as consts. */
+  if (LJ_DUALNUM) {
+    int64_t i64;
+    int32_t k;
+    if (lj_num2int_check(n, i64, k)) {
+      setintV(&e1->u.nval, k);
+      return 1;
+    }
+  }
+  setnumV(&e1->u.nval, n);
+  return 1;
 }
 
 /* Emit arithmetic operator. */
@@ -851,7 +935,7 @@ static void bcemit_arith(FuncState *fs, BinOpr opr, ExpDesc *e1, ExpDesc *e2)
     rc = expr_toanyreg(fs, e2);
     rb = expr_toanyreg(fs, e1);
   } else if (opr >= OPR_BAND) {
-    op = opr-OPR_BAND+BC_BAND;
+    op = opr == OPR_IDIV ? BC_IDIV : opr-OPR_BAND+BC_BAND;
     rc = expr_toanyreg(fs, e2);
     rb = expr_toanyreg(fs, e1);
   } else {
@@ -963,6 +1047,11 @@ static void bcemit_binop(FuncState *fs, BinOpr op, ExpDesc *e1, ExpDesc *e2)
       fs->flags |= PROTO_BITOP;
       bcemit_arith(fs, op, e1, e2);
     }
+  } else if (op == OPR_IDIV) {
+    if (!foldidiv(e1, e2)) {
+      fs->flags |= PROTO_BITOP;
+      bcemit_arith(fs, op, e1, e2);
+    }
   } else if (op == OPR_AND) {
     lj_assertFS(e1->t == NO_JMP, "jump list not closed");
     expr_discharge(fs, e2);
@@ -1056,8 +1145,16 @@ static void bcemit_unop(FuncState *fs, BCOp op, ExpDesc *e)
 	}
       } else if (op == BC_BNOT && expr_isnumk(e)) {
 	/* Constant-fold bitwise not. */
+#if LJ_55
+	int64_t k;
+	if (expr_i64V(e, &k)) {
+	  expr_seti64(e, (int64_t)~(uint64_t)k);
+	  return;
+	}
+#else
 	setintV(&e->u.nval, (int32_t)~(uint32_t)expr_bitV(e));
 	return;
+#endif
       }
     }
     if (op == BC_BNOT) fs->flags |= PROTO_BITOP;
@@ -2295,6 +2392,7 @@ static BinOpr token2binop(LexToken tok)
   case TK_shl:	return OPR_BSHL;
   case TK_shr:	return OPR_BSHR;
   case TK_sar:	return OPR_BSAR;
+  case TK_idiv:	return OPR_IDIV;
   case TK_concat: return OPR_CONCAT;
   case TK_ne:	case TK_ne_: return OPR_NE;
   case TK_eq:	return OPR_EQ;
@@ -2318,6 +2416,7 @@ static const struct {
   {14,13},				/* POW (right associative) */
   {6,6}, {4,4}, {5,5},			/* BAND BOR BXOR */
   {7,7}, {7,7}, {7,7},			/* BSHL BSHR BSAR */
+  {11,11},				/* IDIV */
   {9,8},				/* CONCAT (right associative) */
   {3,3}, {3,3},				/* EQ NE */
   {3,3}, {3,3}, {3,3}, {3,3},		/* LT GE GT LE */
