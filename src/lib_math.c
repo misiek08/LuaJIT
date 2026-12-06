@@ -18,13 +18,100 @@
 #include "lj_lib.h"
 #include "lj_vm.h"
 #include "lj_prng.h"
+#if LJ_55 && LJ_HASFFI
+#include "lj_gc.h"
+#include "lj_ctype.h"
+#include "lj_cdata.h"
+#include "lj_carith.h"
+#include "lj_ff.h"
+#endif
 
 /* ------------------------------------------------------------------------ */
+
+#if LJ_55 && LJ_HASFFI
+/* Lua 5.3+ integer semantics for 64 bit integer cdata arguments. */
+
+/* Return an int64_t cdata result from a fast function fallback. */
+static int math_retint64(lua_State *L, int64_t v)
+{
+  GCcdata *cd = lj_cdata_new_(L, CTID_INT64, 8);
+  *(int64_t *)cdataptr(cd) = v;
+  setcdataV(L, L->base-1-LJ_FR2, cd);
+  lj_gc_check(L);
+  return FFH_RES(1);
+}
+
+/* Get a number or integer cdata argument. Returns 1 for an integer. */
+static int math_arg55(lua_State *L, int narg, int64_t *ip, lua_Number *np)
+{
+  TValue *o = L->base + narg-1;
+  lua_Number n;
+  if (o < L->top && tviscdata(o)) {
+    int k = lj_lib_cdataint(L, o, ip);
+    if (k == 2 && *ip < 0) {  /* uint64_t beyond the int64_t range. */
+      *np = (lua_Number)(uint64_t)*ip;
+      return 0;
+    } else if (k) {
+      return 1;
+    }
+  }
+  n = lj_lib_checknum(L, narg);
+  if (n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
+      (lua_Number)(*ip = (int64_t)n) == n)
+    return 1;
+  *np = n;
+  return 0;
+}
+
+/* Exact comparison a < b of arguments. */
+static int math_lt55(int ia, int64_t a, lua_Number na,
+		     int ib, int64_t b, lua_Number nb)
+{
+  if (ia && ib) return a < b;
+  if (ia) return lj_carith_cmpi64n(a, nb) == -1;
+  if (ib) return lj_carith_cmpi64n(b, na) == 1;
+  return na < nb;
+}
+
+/* math.min/math.max with integer cdata. Returns the original argument. */
+static int math_minmax55(lua_State *L, int ismax)
+{
+  int i, n = (int)(L->top - L->base), best = 1, bint;
+  int64_t bi;
+  lua_Number bn;
+  for (i = 0; i < n; i++)
+    if (tviscdata(L->base+i)) break;
+  if (i == n) return 0;  /* No cdata: use the regular path. */
+  bint = math_arg55(L, 1, &bi, &bn);
+  for (i = 2; i <= n; i++) {
+    int64_t xi;
+    lua_Number xn;
+    int xint = math_arg55(L, i, &xi, &xn);
+    if (ismax ? math_lt55(bint, bi, bn, xint, xi, xn) :
+		math_lt55(xint, xi, xn, bint, bi, bn)) {
+      best = i; bint = xint; bi = xi; bn = xn;
+    }
+  }
+  copyTV(L, L->base-1-LJ_FR2, L->base+best-1);
+  return 1;
+}
+#endif
 
 #define LJLIB_MODULE_math
 
 LJLIB_ASM(math_abs)		LJLIB_REC(.)
 {
+#if LJ_55 && LJ_HASFFI
+  int64_t v;
+  int k = (L->base < L->top && tviscdata(L->base)) ?
+	  lj_lib_cdataint(L, L->base, &v) : 0;
+  if (k) {  /* Integer cdata. */
+    if (curr_func(L)->c.ffid == FF_math_abs && k == 1)
+      return math_retint64(L, v < 0 ? (int64_t)(0u - (uint64_t)v) : v);
+    copyTV(L, L->base-1-LJ_FR2, L->base);  /* Return integer unmodified. */
+    return FFH_RES(1);
+  }
+#endif
   lj_lib_checknumber(L, 1);
   return FFH_RETRY;
 }
@@ -81,6 +168,24 @@ LJLIB_LUA(math_rad) /* function(x) return x * 0.017453292519943295 end */
 
 LJLIB_ASM(math_atan2)		LJLIB_REC(.)
 {
+#if LJ_55 && LJ_HASFFI
+  if (curr_func(L)->c.ffid == FF_math_fmod && L->base+1 < L->top &&
+      (tviscdata(L->base) || tviscdata(L->base+1))) {
+    int64_t a, b;
+    lua_Number na, nb;
+    int ia = math_arg55(L, 1, &a, &na), ib = math_arg55(L, 2, &b, &nb);
+    if (ia && ib) {  /* Integer fmod. */
+      if ((uint64_t)b + 1u <= 1u) {  /* Special cases: -1 or 0. */
+	if (b == 0) lj_err_callermsg(L, "bad argument #2 to 'fmod' (zero)");
+	return math_retint64(L, 0);
+      }
+      return math_retint64(L, a % b);
+    }
+    setnumV(L->base-1-LJ_FR2, fmod(ia ? (lua_Number)a : na,
+				   ib ? (lua_Number)b : nb));
+    return FFH_RES(1);
+  }
+#endif
   lj_lib_checknum(L, 1);
   lj_lib_checknum(L, 2);
   return FFH_RETRY;
@@ -102,6 +207,10 @@ LJLIB_ASM(math_ldexp)		LJLIB_REC(.)
 LJLIB_ASM(math_min)		LJLIB_REC(math_minmax IR_MIN)
 {
   int i = 0;
+#if LJ_55 && LJ_HASFFI
+  if (math_minmax55(L, curr_func(L)->c.ffid == FF_math_max))
+    return FFH_RES(1);
+#endif
   do { lj_lib_checknumber(L, ++i); } while (L->base+i < L->top);
   return FFH_RETRY;
 }

@@ -256,6 +256,10 @@ SBuf *lj_buf_puttab(SBuf *sb, GCtab *t, GCstr *sep, int32_t i, int32_t e)
 	w = lj_strfmt_wint(lj_buf_more(sb, STRFMT_MAXBUF_INT+seplen), intV(o));
       } else if (tvisnum(o)) {
 	w = lj_buf_more(lj_strfmt_putnumdef(sb, numV(o)), seplen);
+#if LJ_55 && LJ_HASFFI
+      } else if (tviscdata(o) && lj_strfmt_putcdint(sb, o)) {
+	w = lj_buf_more(sb, seplen);  /* Lua 5.3+: 64 bit integer. */
+#endif
       } else {
 	goto badtype;
       }

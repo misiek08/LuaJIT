@@ -113,6 +113,9 @@ LJ_FUNC SBuf *lj_strfmt_putnumdef(SBuf *sb, lua_Number n);
 #define lj_strfmt_putnumdef(sb, n)	lj_strfmt_putfnum((sb), STRFMT_G14, (n))
 #endif
 LJ_FUNC SBuf *lj_strfmt_putfchar(SBuf *sb, SFormat, int32_t c);
+#if LJ_55 && LJ_HASFFI
+LJ_FUNC SBuf *lj_strfmt_putcdint(SBuf *sb, cTValue *o);
+#endif
 #if LJ_HASJIT
 LJ_FUNC SBuf *lj_strfmt_putfstr(SBuf *sb, SFormat, GCstr *str);
 #endif

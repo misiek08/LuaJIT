@@ -11,6 +11,9 @@
 #if LJ_HASFFI
 
 LJ_FUNC int lj_carith_op(lua_State *L, MMS mm);
+#if LJ_55
+LJ_FUNC int lj_carith_cmpi64n(int64_t i, lua_Number n);
+#endif
 
 #if LJ_32
 LJ_FUNC uint64_t lj_carith_shl64(uint64_t x, int32_t sh);

@@ -325,6 +325,14 @@ LJLIB_ASM(tonumber)		LJLIB_REC(.)
       CType *ct = lj_ctype_rawref(cts, cdataV(o)->ctypeid);
       if (ctype_isenum(ct->info)) ct = ctype_child(cts, ct);
       if (ctype_isnum(ct->info) || ctype_iscomplex(ct->info)) {
+#if LJ_55
+	if (cdataV(o)->ctypeid == CTID_INT64 &&  /* Keep inexact integers. */
+	    (uint64_t)*(int64_t *)cdataptr(cdataV(o)) + ((uint64_t)1 << 53) >
+	    ((uint64_t)1 << 54)) {
+	  copyTV(L, L->base-1-LJ_FR2, o);
+	  return FFH_RES(1);
+	}
+#endif
 	if (LJ_DUALNUM && ctype_isinteger_or_bool(ct->info) &&
 	    ct->size <= 4 && !(ct->size == 4 && (ct->info & CTF_UNSIGNED))) {
 	  int32_t i;

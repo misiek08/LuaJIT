@@ -17,6 +17,13 @@
 #include "lj_cdata.h"
 #include "lj_carith.h"
 #include "lj_strscan.h"
+#if LJ_55
+#include <math.h>
+
+#include "lj_buf.h"
+#include "lj_strfmt.h"
+#include "lj_vm.h"
+#endif
 
 /* -- C data arithmetic --------------------------------------------------- */
 
@@ -27,7 +34,7 @@ typedef struct CDArith {
 } CDArith;
 
 /* Check arguments for arithmetic metamethods. */
-static int carith_checkarg(lua_State *L, CTState *cts, CDArith *ca)
+static int carith_checkarg(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 {
   TValue *o = L->base;
   int ok = 1;
@@ -67,6 +74,9 @@ static int carith_checkarg(lua_State *L, CTState *cts, CDArith *ca)
     } else if (tvisstr(o)) {
       TValue *o2 = i == 0 ? o+1 : o-1;
       CType *ct = ctype_raw(cts, cdataV(o2)->ctypeid);
+#if LJ_55
+      int ok0 = ok;
+#endif
       ca->ct[i] = NULL;
       ca->p[i] = (uint8_t *)strVdata(o);
       ok = 0;
@@ -82,6 +92,14 @@ static int carith_checkarg(lua_State *L, CTState *cts, CDArith *ca)
 	  ca->p[1-i] = NULL;
 	  break;
 	}
+#if LJ_55
+      } else if (mm >= MM_add && ctype_isnum(ct->info) &&
+		 lj_strscan_num(strV(o), o)) {
+	/* Lua 5.3+: coerce numeric strings for arithmetic. Converted inline. */
+	ca->ct[i] = ctype_get(cts, CTID_DOUBLE);
+	ca->p[i] = (uint8_t *)&o->n;
+	ok = ok0;
+#endif
       }
     } else {
       ca->ct[i] = NULL;
@@ -89,6 +107,7 @@ static int carith_checkarg(lua_State *L, CTState *cts, CDArith *ca)
       ok = 0;
     }
   }
+  UNUSED(mm);
   return ok;
 }
 
@@ -158,6 +177,123 @@ static int carith_ptr(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
   return 1;
 }
 
+#if LJ_55
+/* -- Lua 5.3+ integer semantics for int64_t cdata ------------------------ */
+
+/* Exact comparison of an integer with a number. Returns -1, 0, 1 or 2 (NaN). */
+int lj_carith_cmpi64n(int64_t i, lua_Number n)
+{
+  if (n >= -9223372036854775808.0 && n < 9223372036854775808.0) {
+    lua_Number f = lj_vm_floor(n);
+    int64_t k = (int64_t)f;
+    return i < k ? -1 : i > k ? 1 : n > f ? -1 : 0;
+  }
+  return n > 0 ? -1 : n < 0 ? 1 : 2;  /* Out of range or NaN. */
+}
+
+/* Get operand value. Returns 1 for an integer or 0 for a non-integral number. */
+static int carith_val55(CTState *cts, CType *ct, uint8_t *p, int64_t *ip,
+			lua_Number *np)
+{
+  if ((ct->info & CTF_FP)) {  /* Numbers are integers, if integral. */
+    lua_Number n;
+    lj_cconv_ct_ct(cts, ctype_get(cts, CTID_DOUBLE), ct, (uint8_t *)&n, p, 0);
+    if (n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
+	(lua_Number)(*ip = (int64_t)n) == n)
+      return 1;
+    *np = n;
+    return 0;
+  }
+  lj_cconv_ct_ct(cts, ctype_get(cts, CTID_INT64), ct, (uint8_t *)ip, p, 0);
+  return 1;
+}
+
+/* Lua 5.3+ arithmetic and comparisons with int64_t cdata. */
+static int carith_int64_55(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
+{
+  int64_t i0 = 0, i1 = 0;
+  lua_Number n0 = 0, n1 = 0;
+  int k0 = carith_val55(cts, ca->ct[0], ca->p[0], &i0, &n0);
+  int k1 = carith_val55(cts, ca->ct[1], ca->p[1], &i1, &n1);
+  TValue *o = L->top-1;
+  if (k0 && k1 && mm != MM_div && mm != MM_pow) {  /* Integer operation. */
+    uint64_t a = (uint64_t)i0, b = (uint64_t)i1, r;
+    GCcdata *cd;
+    switch (mm) {
+    case MM_eq: setboolV(o, i0 == i1); return 1;
+    case MM_lt: setboolV(o, i0 < i1); return 1;
+    case MM_le: setboolV(o, i0 <= i1); return 1;
+    case MM_add: r = a + b; break;
+    case MM_sub: r = a - b; break;
+    case MM_mul: r = a * b; break;
+    case MM_unm: r = 0u - a; break;
+    case MM_mod:
+      if (b + 1u <= 1u) {  /* Special cases: -1 or 0. */
+	if (b == 0) lj_err_callermsg(L, "attempt to perform 'n%0'");
+	r = 0;
+      } else {
+	int64_t m = i0 % i1;
+	if (m != 0 && (m ^ i1) < 0) m += i1;  /* Round towards -inf. */
+	r = (uint64_t)m;
+      }
+      break;
+    default:
+      lj_assertL(mm == MM_idiv, "bad metamethod %d", mm);
+      if (b + 1u <= 1u) {  /* Special cases: -1 or 0. */
+	if (b == 0) lj_err_callermsg(L, "attempt to divide by zero");
+	r = 0u - a;
+      } else {
+	int64_t q = i0 / i1;
+	if ((i0 ^ i1) < 0 && i0 % i1 != 0) q--;  /* Round towards -inf. */
+	r = (uint64_t)q;
+      }
+      break;
+    }
+    cd = lj_cdata_new(cts, CTID_INT64, 8);
+    *(uint64_t *)cdataptr(cd) = r;
+    setcdataV(L, o, cd);
+    lj_gc_check(L);
+  } else {  /* Float operation. */
+    if (k0) n0 = (lua_Number)i0;
+    if (k1) n1 = (lua_Number)i1;
+    if (mm < MM_add) {  /* Exact comparison. */
+      int c = k0 ? lj_carith_cmpi64n(i0, n1) :
+	      k1 ? -lj_carith_cmpi64n(i1, n0) :
+	      n0 < n1 ? -1 : n0 > n1 ? 1 : n0 == n1 ? 0 : 2;
+      setboolV(o, mm == MM_eq ? c == 0 : mm == MM_lt ? c == -1 :
+		  (c == -1 || c == 0));
+    } else if (mm == MM_idiv) {
+      setnumV(o, lj_vm_floor(n0 / n1));
+    } else {
+      setnumV(o, lj_vm_foldarith(n0, n1, (int)mm - (int)MM_add));
+    }
+  }
+  return 1;
+}
+
+/* Lua 5.3+ concatenation of strings, numbers and 64 bit integer cdata. */
+static int carith_concat55(lua_State *L)
+{
+  TValue *o = L->base;
+  SBuf *sb = lj_buf_tmp_(L);
+  int i;
+  for (i = 0; i < 2; i++, o++) {
+    if (tvisstr(o)) {
+      lj_buf_putstr(sb, strV(o));
+    } else if (tvisint(o)) {
+      lj_strfmt_putint(sb, intV(o));
+    } else if (tvisnum(o)) {
+      lj_strfmt_putnumdef(sb, numV(o));
+    } else if (!(tviscdata(o) && lj_strfmt_putcdint(sb, o))) {
+      return 0;
+    }
+  }
+  setstrV(L, L->top-1, lj_buf_str(L, sb));
+  lj_gc_check(L);
+  return 1;
+}
+#endif
+
 /* 64 bit integer arithmetic. */
 static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
 {
@@ -169,6 +305,10 @@ static int carith_int64(lua_State *L, CTState *cts, CDArith *ca, MMS mm)
     CType *ct = ctype_get(cts, id);
     GCcdata *cd;
     uint64_t u0, u1, *up;
+#if LJ_55
+    if (id == CTID_INT64)
+      return carith_int64_55(L, cts, ca, mm);
+#endif
     lj_cconv_ct_ct(cts, ct, ca->ct[0], (uint8_t *)&u0, ca->p[0], 0);
     if (mm != MM_unm)
       lj_cconv_ct_ct(cts, ct, ca->ct[1], (uint8_t *)&u1, ca->p[1], 0);
@@ -283,7 +423,11 @@ int lj_carith_op(lua_State *L, MMS mm)
 {
   CTState *cts = ctype_cts(L);
   CDArith ca;
-  if (carith_checkarg(L, cts, &ca) && mm != MM_len && mm != MM_concat) {
+#if LJ_55
+  if (mm == MM_concat && L->base+1 < L->top && carith_concat55(L))
+    return 1;
+#endif
+  if (carith_checkarg(L, cts, &ca, mm) && mm != MM_len && mm != MM_concat) {
     if (carith_int64(L, cts, &ca, mm) || carith_ptr(L, cts, &ca, mm)) {
       copyTV(L, &G(L)->tmptv2, L->top-1);  /* Remember for trace recorder. */
       return 1;

@@ -179,6 +179,11 @@ const char *lj_strfmt_wstrnum(lua_State *L, cTValue *o, MSize *lenp)
     sb = lj_strfmt_putint(lj_buf_tmp_(L), intV(o));
   } else if (tvisnum(o)) {
     sb = lj_strfmt_putnumdef(lj_buf_tmp_(L), o->n);
+#if LJ_55 && LJ_HASFFI
+  } else if (tviscdata(o) &&  /* Lua 5.3+: 64 bit integer. */
+	     (sb = lj_strfmt_putcdint(lj_buf_tmp_(L), o)) != NULL) {
+    /* Nothing to do. */
+#endif
   } else {
     return NULL;
   }
@@ -367,6 +372,27 @@ SBuf *lj_strfmt_putfnum_uint(SBuf *sb, SFormat sf, lua_Number n)
 {
   return lj_strfmt_putfxint(sb, sf, lj_num2u64(n));
 }
+
+#if LJ_55 && LJ_HASFFI
+/* Add 64 bit integer cdata to buffer, like tostring(). NULL if no such. */
+SBuf *lj_strfmt_putcdint(SBuf *sb, cTValue *o)
+{
+  CTState *cts = ctype_cts(sbufL(sb));
+  CType *ct = ctype_raw(cts, cdataV(o)->ctypeid);
+  uint8_t *p = (uint8_t *)cdataptr(cdataV(o));
+  if (ctype_isref(ct->info)) {
+    p = *(uint8_t **)p;
+    ct = ctype_rawchild(cts, ct);
+  }
+  if (!(ctype_isinteger(ct->info) && ct->size == 8))
+    return NULL;
+  if ((ct->info & CTF_UNSIGNED)) {  /* Keep the suffix for uint64_t. */
+    lj_strfmt_putfxint(sb, STRFMT_U, *(uint64_t *)p);
+    return lj_buf_putmem(sb, "ULL", 3);
+  }
+  return lj_strfmt_putfxint(sb, STRFMT_INT, *(uint64_t *)p);
+}
+#endif
 
 /* Format stack arguments to buffer. */
 /* Check number argument for an integer format. */

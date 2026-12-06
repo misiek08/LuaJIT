@@ -581,10 +581,16 @@ GCstr *lj_ctype_repr_int64(lua_State *L, uint64_t n, int isunsigned)
   char buf[1+20+3];
   char *p = buf+sizeof(buf);
   int sign = 0;
+#if LJ_55
+  if (isunsigned) {  /* Lua 5.3+: int64_t is an integer without suffix. */
+    *--p = 'L'; *--p = 'L'; *--p = 'U';
+  } else if ((int64_t)n < 0) {
+#else
   *--p = 'L'; *--p = 'L';
   if (isunsigned) {
     *--p = 'U';
   } else if ((int64_t)n < 0) {
+#endif
     n = ~n+1u;
     sign = 1;
   }

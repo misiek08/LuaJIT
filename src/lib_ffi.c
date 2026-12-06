@@ -303,8 +303,13 @@ LJLIB_CF(ffi_meta___tostring)
       setstrV(L, L->top-1, lj_ctype_repr_complex(L, cdataptr(cd), ct->size));
       goto checkgc;
     } else if (ct->size == 8 && ctype_isinteger(ct->info)) {
+#if LJ_55  /* Same as lj_strfmt_putcdint(), also for references. */
+      setstrV(L, L->top-1, lj_ctype_repr_int64(L, *(uint64_t *)p,
+					       (ct->info & CTF_UNSIGNED)));
+#else
       setstrV(L, L->top-1, lj_ctype_repr_int64(L, *(uint64_t *)cdataptr(cd),
 					       (ct->info & CTF_UNSIGNED)));
+#endif
       goto checkgc;
     } else if (ctype_isfunc(ct->info)) {
       p = *(void **)p;

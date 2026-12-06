@@ -37,6 +37,9 @@ LJ_FUNC TRef recff_bit64_bitop(jit_State *J, TRef rb, TRef rc,
 
 LJ_FUNC void LJ_FASTCALL lj_crecord_tonumber(jit_State *J, RecordFFData *rd);
 LJ_FUNC TRef lj_crecord_loadiu64(jit_State *J, TRef tr, cTValue *o);
+#if LJ_55
+LJ_FUNC TRef lj_crecord_absint64(jit_State *J, TRef tr, cTValue *o);
+#endif
 #if LJ_HASBUFFER
 LJ_FUNC TRef lj_crecord_topcvoid(jit_State *J, TRef tr, cTValue *o);
 LJ_FUNC TRef lj_crecord_topuint8(jit_State *J, TRef tr);
