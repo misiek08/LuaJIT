@@ -307,6 +307,16 @@ LUA_API lua_State *lua_newstate(lua_Alloc allocf, void *allocd)
   g->gc.total = sizeof(GG_State);
   g->gc.pause = LUAI_GCPAUSE;
   g->gc.stepmul = LUAI_GCMUL;
+#if LJ_55
+  /* Lua 5.5 reports these (the standalone interpreter uses generational
+  ** mode), but LuaJIT has only an incremental GC. See lib_base.c.
+  */
+  g->gc.gcmode = 1;
+  g->gc.param55[0] = 20;	/* minormul */
+  g->gc.param55[1] = 50;	/* majorminor */
+  g->gc.param55[2] = 68;	/* minormajor */
+  g->gc.param55[3] = 9600;	/* stepsize */
+#endif
   lj_dispatch_init((GG_State *)L);
   L->status = LUA_ERRERR+1;  /* Avoid touching the stack upon memory error. */
   if (lj_vm_cpcall(L, NULL, NULL, cpluaopen) != 0) {

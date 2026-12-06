@@ -600,7 +600,11 @@ typedef struct GCState {
   GCSize threshold;	/* Memory threshold. */
   uint8_t currentwhite;	/* Current white color. */
   uint8_t state;	/* GC state. */
+#if LJ_55
+  uint8_t gcmode;	/* Lua 5.4+ GC mode. Only reported, see lib_base.c. */
+#else
   uint8_t unused0;
+#endif
 #if LJ_64
   uint8_t lightudnum;	/* Number of lightuserdata segments - 1. */
 #else
@@ -617,6 +621,9 @@ typedef struct GCState {
   GCSize estimate;	/* Estimate of memory actually in use. */
   MSize stepmul;	/* Incremental GC step granularity. */
   MSize pause;		/* Pause between successive GC cycles. */
+#if LJ_55
+  MSize param55[4];	/* Lua 5.4+ GC parameters without effect. */
+#endif
 #if LJ_64
   MRef lightudseg;	/* Upper bits of lightuserdata segments. */
 #endif
