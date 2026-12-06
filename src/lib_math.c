@@ -43,12 +43,22 @@ LJLIB_ASM_(math_cos)		LJLIB_REC(math_call IRCALL_cos)
 LJLIB_ASM_(math_tan)		LJLIB_REC(math_call IRCALL_tan)
 LJLIB_ASM_(math_asin)		LJLIB_REC(math_call IRCALL_asin)
 LJLIB_ASM_(math_acos)		LJLIB_REC(math_call IRCALL_acos)
-LJLIB_ASM_(math_atan)		LJLIB_REC(math_call IRCALL_atan)
 LJLIB_ASM_(math_sinh)		LJLIB_REC(math_call IRCALL_sinh)
 LJLIB_ASM_(math_cosh)		LJLIB_REC(math_call IRCALL_cosh)
 LJLIB_ASM_(math_tanh)		LJLIB_REC(math_call IRCALL_tanh)
 LJLIB_ASM_(math_frexp)
 LJLIB_ASM_(math_modf)
+
+LJLIB_ASM(math_atan)		LJLIB_REC(.)
+{
+  double y = lj_lib_checknum(L, 1);
+  if (L->base+1 < L->top) {  /* Lua 5.3: math.atan(y [, x]). */
+    double x = tvisnil(L->base+1) ? 1.0 : lj_lib_checknum(L, 2);
+    setnumV(L->base-1-LJ_FR2, atan2(y, x));
+    return FFH_RES(1);
+  }
+  return FFH_RETRY;
+}
 
 LJLIB_ASM(math_log)		LJLIB_REC(math_log)
 {

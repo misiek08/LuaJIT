@@ -699,6 +699,18 @@ static void LJ_FASTCALL recff_math_log(jit_State *J, RecordFFData *rd)
   UNUSED(rd);
 }
 
+/* Record math.atan. */
+static void LJ_FASTCALL recff_math_atan(jit_State *J, RecordFFData *rd)
+{
+  TRef tr = lj_ir_tonum(J, J->base[0]);
+  if (J->base[1] && !tref_isnil(J->base[1]))  /* Lua 5.3: math.atan(y, x). */
+    tr = lj_ir_call(J, IRCALL_atan2, tr, lj_ir_tonum(J, J->base[1]));
+  else
+    tr = emitir(IRTN(IR_CALLN), tr, IRCALL_atan);
+  J->base[0] = tr;
+  UNUSED(rd);
+}
+
 /* Record math.atan2. */
 static void LJ_FASTCALL recff_math_atan2(jit_State *J, RecordFFData *rd)
 {
