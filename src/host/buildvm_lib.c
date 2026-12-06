@@ -388,6 +388,10 @@ void emit_lib(BuildCtx *ctx)
 	}
 	if (!strcmp(buf, "#if LJ_52"))
 	  ok = LJ_52;
+	else if (!strcmp(buf, "#if LJ_55"))
+	  ok = LJ_55;
+	else if (!strcmp(buf, "#if !LJ_55"))
+	  ok = !LJ_55;
 	else if (!strcmp(buf, "#if LJ_HASJIT"))
 	  ok = LJ_HASJIT;
 	else if (!strcmp(buf, "#if LJ_HASFFI"))

@@ -327,13 +327,15 @@ enabled:
 <tt>%s</tt> checks <tt>__tostring</tt>.
 <tt>%a</tt> and <tt>"%A</tt> added.</li>
 <li>String matching pattern <tt>%g</tt> added.</li>
+<li>String matching patterns may contain embedded zeros (<tt>"\0"</tt>).
+<tt>%z</tt> is still accepted.</li>
 <li><tt>io.read("*L")</tt>.</li>
 <li><tt>io.lines()</tt> and <tt>file:lines()</tt> process
 <tt>io.read()</tt> options.</li>
 <li><tt>os.exit(status|true|false [,close])</tt>.</li>
 <li><tt>rawlen()</tt> library function.</li>
 <li><tt>table.pack()</tt> and <tt>table.unpack()</tt>
-(same as <tt>unpack()</tt>).</li>
+(same as <tt>unpack()</tt>, except with <tt>LUAJIT_ENABLE_LUA55COMPAT</tt>).</li>
 <li><tt>_ENV</tt>, see below.</li>
 <li><tt>package.searchpath(name, path [, sep [, rep]])</tt>.</li>
 <li><tt>package.loadlib(name, "*")</tt>.</li>
@@ -540,6 +542,23 @@ saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.
 <li>A <tt>nil</tt> error object is replaced with
 <tt>"&lt;no error object&gt;"</tt>.</li>
 <li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>
+<li><tt>string.gmatch(s, pattern [,init])</tt>. <tt>string.gsub()</tt>
+and <tt>string.gmatch()</tt> skip an empty match right after the
+previous match, e.g. <tt>("abc"):gsub("%w*", "-")</tt> is <tt>"-"</tt>.
+An invalid <tt>%</tt> escape in the replacement string of
+<tt>string.gsub()</tt> throws an error. Pattern error messages match
+Lua&nbsp;5.5.</li>
+<li><tt>table.insert()</tt>, <tt>table.remove()</tt>, <tt>table.concat()</tt>,
+<tt>table.unpack()</tt>, <tt>table.sort()</tt> and <tt>table.move()</tt>
+respect the <tt>__index</tt>, <tt>__newindex</tt> and <tt>__len</tt>
+metamethods and accept other objects with these metamethods, like
+Lua&nbsp;5.3+. Positions and integer arguments are checked like
+Lua&nbsp;5.5 and <tt>table.sort()</tt> uses the Lua&nbsp;5.5 algorithm.
+<tt>table.unpack()</tt> is no longer the same function as
+<tt>unpack()</tt>, which is unchanged. The JIT compiler only compiles
+appending with <tt>table.insert()</tt>, popping with
+<tt>table.remove()</tt>, <tt>table.concat()</tt> and
+<tt>table.unpack()</tt> for tables without these metamethods.</li>
 </ul>
 
 <h2 id="lj30_bp_syntax">Backported Syntax Extensions from LuaJIT 3.0</h2>

@@ -164,6 +164,7 @@ LJLIB_CF(string_dump)
 typedef struct MatchState {
   const char *src_init;  /* init of source string */
   const char *src_end;  /* end (`\0') of source string */
+  const char *p_end;  /* end (`\0') of pattern */
   lua_State *L;
   int level;  /* total number of captures (finished or unfinished) */
   int depth;
@@ -175,11 +176,23 @@ typedef struct MatchState {
 
 #define L_ESC		'%'
 
+/* Throw error for invalid capture index l (1-based). */
+static void match_err_capture(MatchState *ms, int l)
+{
+#if LJ_55
+  lj_err_callermsg(ms->L,
+		   lj_strfmt_pushf(ms->L, "invalid capture index %%%d", l));
+#else
+  UNUSED(l);
+  lj_err_caller(ms->L, LJ_ERR_STRCAPI);
+#endif
+}
+
 static int check_capture(MatchState *ms, int l)
 {
   l -= '1';
   if (l < 0 || l >= ms->level || ms->capture[l].len == CAP_UNFINISHED)
-    lj_err_caller(ms->L, LJ_ERR_STRCAPI);
+    match_err_capture(ms, l+1);
   return l;
 }
 
@@ -196,15 +209,15 @@ static const char *classend(MatchState *ms, const char *p)
 {
   switch (*p++) {
   case L_ESC:
-    if (*p == '\0')
+    if (p == ms->p_end)
       lj_err_caller(ms->L, LJ_ERR_STRPATE);
     return p+1;
   case '[':
     if (*p == '^') p++;
     do {  /* look for a `]' */
-      if (*p == '\0')
+      if (p == ms->p_end)
 	lj_err_caller(ms->L, LJ_ERR_STRPATM);
-      if (*(p++) == L_ESC && *p != '\0')
+      if (*(p++) == L_ESC && p < ms->p_end)
 	p++;  /* skip escapes (e.g. `%]') */
     } while (*p != ']');
     return p+1;
@@ -270,8 +283,12 @@ static const char *match(MatchState *ms, const char *s, const char *p);
 
 static const char *matchbalance(MatchState *ms, const char *s, const char *p)
 {
-  if (*p == 0 || *(p+1) == 0)
+  if (p >= ms->p_end - 1)
+#if LJ_55
+    lj_err_callermsg(ms->L, "malformed pattern (missing arguments to '%b')");
+#else
     lj_err_caller(ms->L, LJ_ERR_STRPATU);
+#endif
   if (*s != *p) {
     return NULL;
   } else {
@@ -360,6 +377,8 @@ static const char *match(MatchState *ms, const char *s, const char *p)
   if (++ms->depth > LJ_MAX_XLEVEL)
     lj_err_caller(ms->L, LJ_ERR_STRPATX);
   init: /* using goto's to optimize tail recursion */
+  if (p == ms->p_end)  /* end of pattern */
+    goto done;  /* match succeeded */
   switch (*p) {
   case '(':  /* start capture */
     if (*(p+1) == ')')  /* position capture? */
@@ -399,11 +418,9 @@ static const char *match(MatchState *ms, const char *s, const char *p)
       goto dflt;  /* case default */
     }
     break;
-  case '\0':  /* end of pattern */
-    break;  /* match succeeded */
   case '$':
     /* is the `$' the last char in pattern? */
-    if (*(p+1) != '\0') goto dflt;
+    if (p+1 != ms->p_end) goto dflt;
     if (s != ms->src_end) s = NULL;  /* check end of string */
     break;
   default: dflt: {  /* it is a pattern item */
@@ -436,6 +453,7 @@ static const char *match(MatchState *ms, const char *s, const char *p)
     break;
     }
   }
+done:
   ms->depth--;
   return s;
 }
@@ -446,7 +464,7 @@ static void push_onecapture(MatchState *ms, int i, const char *s, const char *e)
     if (i == 0)  /* ms->level == 0, too */
       lua_pushlstring(ms->L, s, (size_t)(e - s));  /* add whole match */
     else
-      lj_err_caller(ms->L, LJ_ERR_STRCAPI);
+      match_err_capture(ms, i+1);
   } else {
     ptrdiff_t l = ms->capture[i].len;
     if (l == CAP_UNFINISHED) lj_err_caller(ms->L, LJ_ERR_STRCAPU);
@@ -501,6 +519,7 @@ static int str_find_aux(lua_State *L, int find)
     ms.L = L;
     ms.src_init = strdata(s);
     ms.src_end = strdata(s) + s->len;
+    ms.p_end = strdata(p) + p->len;
     do {  /* Loop through string and try to match the pattern. */
       const char *q;
       ms.level = ms.depth = 0;
@@ -532,7 +551,8 @@ LJLIB_CF(string_match)
 
 LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
 {
-  const char *p = strVdata(lj_lib_upvalue(L, 2));
+  GCstr *pat = strV(lj_lib_upvalue(L, 2));
+  const char *p = strdata(pat);
   GCstr *str = strV(lj_lib_upvalue(L, 1));
   const char *s = strdata(str);
   TValue *tvpos = lj_lib_upvalue(L, 3);
@@ -541,25 +561,47 @@ LJLIB_NOREG LJLIB_CF(string_gmatch_aux)
   ms.L = L;
   ms.src_init = s;
   ms.src_end = s + str->len;
+  ms.p_end = p + pat->len;
   for (; src <= ms.src_end; src++) {
     const char *e;
     ms.level = ms.depth = 0;
+#if LJ_55
+    /* Skip an empty match right after the previous match (offset+1 in hi). */
+    if ((e = match(&ms, src, p)) != NULL &&
+	(uint32_t)(e - s) + 1 != tvpos->u32.hi) {
+      tvpos->u32.lo = (uint32_t)(e - s);
+      tvpos->u32.hi = (uint32_t)(e - s) + 1;
+      return push_captures(&ms, src, e);
+    }
+#else
     if ((e = match(&ms, src, p)) != NULL) {
       int32_t pos = (int32_t)(e - s);
       if (e == src) pos++;  /* Ensure progress for empty match. */
       tvpos->u32.lo = (uint32_t)pos;
       return push_captures(&ms, src, e);
     }
+#endif
   }
   return 0;  /* not found */
 }
 
 LJLIB_CF(string_gmatch)
 {
-  lj_lib_checkstr(L, 1);
+  GCstr *s = lj_lib_checkstr(L, 1);
+#if LJ_55
+  int32_t start = lj_lib_optint(L, 3, 1);
+  if (start < 0) start += (int32_t)s->len; else start--;
+  if (start < 0) start = 0;
+  if ((MSize)start > s->len) start = (int32_t)s->len+1;
+#else
+  UNUSED(s);
+#endif
   lj_lib_checkstr(L, 2);
   L->top = L->base+3;
-  (L->top-1)->u64 = 0;
+  (L->top-1)->u64 = 0;  /* Start position and end of last match + 1. */
+#if LJ_55
+  (L->top-1)->u32.lo = (uint32_t)start;
+#endif
   lj_lib_pushcc(L, lj_cf_string_gmatch_aux, FF_string_gmatch_aux, 3);
   return 1;
 }
@@ -574,6 +616,10 @@ static void add_s(MatchState *ms, luaL_Buffer *b, const char *s, const char *e)
     } else {
       i++;  /* skip ESC */
       if (!lj_char_isdigit(uchar(news[i]))) {
+#if LJ_55
+	if (news[i] != L_ESC)  /* Also catches a trailing '%'. */
+	  lj_err_callermsg(ms->L, "invalid use of '%' in replacement string");
+#endif
 	luaL_addchar(b, news[i]);
       } else if (news[i] == '0') {
 	luaL_addlstring(b, s, (size_t)(e - s));
@@ -619,26 +665,45 @@ static void add_value(MatchState *ms, luaL_Buffer *b,
 
 LJLIB_CF(string_gsub)
 {
-  size_t srcl;
+  size_t srcl, lp;
   const char *src = luaL_checklstring(L, 1, &srcl);
-  const char *p = luaL_checkstring(L, 2);
+  const char *p = luaL_checklstring(L, 2, &lp);
   int  tr = lua_type(L, 3);
   int max_s = luaL_optint(L, 4, (int)(srcl+1));
-  int anchor = (*p == '^') ? (p++, 1) : 0;
+  int anchor = (*p == '^') ? (p++, lp--, 1) : 0;
   int n = 0;
+#if LJ_55
+  const char *lastmatch = NULL;
+#endif
   MatchState ms;
   luaL_Buffer b;
   if (!(tr == LUA_TNUMBER || tr == LUA_TSTRING ||
 	tr == LUA_TFUNCTION || tr == LUA_TTABLE))
+#if LJ_55
+    lj_err_argtype(L, 3, "string/function/table");
+#else
     lj_err_arg(L, 3, LJ_ERR_NOSFT);
+#endif
   luaL_buffinit(L, &b);
   ms.L = L;
   ms.src_init = src;
   ms.src_end = src+srcl;
+  ms.p_end = p+lp;
   while (n < max_s) {
     const char *e;
     ms.level = ms.depth = 0;
     e = match(&ms, src, p);
+#if LJ_55
+    if (e && e != lastmatch) {  /* Skip empty match after previous match. */
+      n++;
+      add_value(&ms, &b, src, e);
+      src = lastmatch = e;
+    } else if (src < ms.src_end) {
+      luaL_addchar(&b, *src++);
+    } else {
+      break;
+    }
+#else
     if (e) {
       n++;
       add_value(&ms, &b, src, e);
@@ -649,6 +714,7 @@ LJLIB_CF(string_gsub)
       luaL_addchar(&b, *src++);
     else
       break;
+#endif
     if (anchor)
       break;
   }

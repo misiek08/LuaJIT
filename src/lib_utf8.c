@@ -33,11 +33,8 @@
 #define UTF8_ERRINV	"invalid UTF-8 code"
 #define UTF8_ERRCONT	"initial position is a continuation byte"
 
-/* Pattern to match a single UTF-8 character.
-** Lua 5.5 uses "[\0-\x7F\xC2-\xFD][\x80-\xBF]*", but the pattern matcher
-** in lib_string.c stops at an embedded \0. "%z" matches the same set.
-*/
-#define UTF8_PATT	"[%z\1-\x7F\xC2-\xFD][\x80-\xBF]*"
+/* Pattern to match a single UTF-8 character. Contains an embedded \0. */
+#define UTF8_PATT	"[\0-\x7F\xC2-\xFD][\x80-\xBF]*"
 
 #define utf8_iscont(c)	((((uint8_t)(c)) & 0xc0) == 0x80)
 
