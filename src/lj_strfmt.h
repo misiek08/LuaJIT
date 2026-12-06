@@ -65,6 +65,8 @@ typedef enum FormatType {
 #define STRFMT_U	(STRFMT_UINT)
 #define STRFMT_X	(STRFMT_UINT|STRFMT_T_HEX)
 #define STRFMT_G14	(STRFMT_G | ((14+1) << STRFMT_SH_PREC))
+#define STRFMT_G15	(STRFMT_G | ((15+1) << STRFMT_SH_PREC))
+#define STRFMT_G17	(STRFMT_G | ((17+1) << STRFMT_SH_PREC))
 
 /* Maximum buffer sizes for conversions. */
 #define STRFMT_MAXBUF_XINT	(1+22)  /* '0' prefix + uint64_t in octal. */
@@ -104,6 +106,8 @@ LJ_FUNC SBuf *lj_strfmt_putfxint(SBuf *sb, SFormat sf, uint64_t k);
 LJ_FUNC SBuf *lj_strfmt_putfnum_int(SBuf *sb, SFormat sf, lua_Number n);
 LJ_FUNC SBuf *lj_strfmt_putfnum_uint(SBuf *sb, SFormat sf, lua_Number n);
 LJ_FUNC SBuf *lj_strfmt_putfnum(SBuf *sb, SFormat, lua_Number n);
+LJ_FUNC char *lj_strfmt_wnum(char *p, lua_Number n);
+LJ_FUNC SBuf *lj_strfmt_putnumdef(SBuf *sb, lua_Number n);
 LJ_FUNC SBuf *lj_strfmt_putfchar(SBuf *sb, SFormat, int32_t c);
 #if LJ_HASJIT
 LJ_FUNC SBuf *lj_strfmt_putfstr(SBuf *sb, SFormat, GCstr *str);

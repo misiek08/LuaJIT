@@ -13,6 +13,7 @@
 #include "lj_buf.h"
 #include "lj_str.h"
 #include "lj_strfmt.h"
+#include "lj_strscan.h"
 
 /* -- Precomputed tables -------------------------------------------------- */
 
@@ -624,11 +625,36 @@ SBuf *lj_strfmt_putfnum(SBuf *sb, SFormat sf, lua_Number n)
 
 /* -- Conversions to strings ---------------------------------------------- */
 
+/* Write number in the default format used by tostring() etc. */
+char *lj_strfmt_wnum(char *p, lua_Number n)
+{
+#if LJ_55
+  /* Lua 5.5: use enough digits to read back the same number. */
+  char *q = lj_strfmt_wfnum(NULL, STRFMT_G15, n, p);
+  TValue tv;
+  *q = '\0';  /* The scanner needs a terminator. Buffer has enough space. */
+  if (n == n && n - n == 0 &&  /* Finite? */
+      !(lj_strscan_scan((const uint8_t *)p, (MSize)(q-p), &tv,
+			STRSCAN_OPT_TONUM) == STRSCAN_NUM && tv.n == n))
+    q = lj_strfmt_wfnum(NULL, STRFMT_G17, n, p);
+  return q;
+#else
+  return lj_strfmt_wfnum(NULL, STRFMT_G14, n, p);
+#endif
+}
+
+/* Add number to buffer in the default format. */
+SBuf *lj_strfmt_putnumdef(SBuf *sb, lua_Number n)
+{
+  sb->w = lj_strfmt_wnum(lj_buf_more(sb, STRFMT_MAXBUF_NUM), n);
+  return sb;
+}
+
 /* Convert number to string. */
 GCstr * LJ_FASTCALL lj_strfmt_num(lua_State *L, cTValue *o)
 {
   char buf[STRFMT_MAXBUF_NUM];
-  MSize len = (MSize)(lj_strfmt_wfnum(NULL, STRFMT_G14, o->n, buf) - buf);
+  MSize len = (MSize)(lj_strfmt_wnum(buf, o->n) - buf);
   return lj_str_new(L, buf, len);
 }
 

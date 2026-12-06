@@ -475,7 +475,7 @@ TValue *lj_meta_cat(lua_State *L, TValue *top, int left)
 	} else if (tvisint(o)) {
 	  lj_strfmt_putint(sb, intV(o));
 	} else {
-	  lj_strfmt_putfnum(sb, STRFMT_G14, numV(o));
+	  lj_strfmt_putnumdef(sb, numV(o));
 	}
       }
       setstrV(L, top, lj_buf_str(L, sb));
@@ -584,7 +584,7 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
 	if (tvisnil(mo) || !lj_obj_equal(mo, mo2))
 #endif
 	{
-	  if (op & 2) {  /* MM_le not found: retry with MM_lt. */
+	  if ((op & 2) && !LJ_55) {  /* MM_le not found: retry with MM_lt. */
 	    cTValue *ot = o1; o1 = o2; o2 = ot;  /* Swap operands. */
 	    op ^= 3;  /* Use LT and flip condition. */
 	    continue;

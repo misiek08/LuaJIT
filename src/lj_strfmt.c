@@ -8,14 +8,18 @@
 #define lj_strfmt_c
 #define LUA_CORE
 
+#include <math.h>
+
 #include "lj_obj.h"
 #include "lj_err.h"
 #include "lj_buf.h"
+#include "lj_tab.h"
 #include "lj_str.h"
 #include "lj_meta.h"
 #include "lj_state.h"
 #include "lj_char.h"
 #include "lj_strfmt.h"
+#include "lj_vm.h"
 #if LJ_HASFFI
 #include "lj_ctype.h"
 #endif
@@ -174,7 +178,7 @@ const char *lj_strfmt_wstrnum(lua_State *L, cTValue *o, MSize *lenp)
   } else if (tvisint(o)) {
     sb = lj_strfmt_putint(lj_buf_tmp_(L), intV(o));
   } else if (tvisnum(o)) {
-    sb = lj_strfmt_putfnum(lj_buf_tmp_(L), STRFMT_G14, o->n);
+    sb = lj_strfmt_putnumdef(lj_buf_tmp_(L), o->n);
   } else {
     return NULL;
   }
@@ -195,7 +199,7 @@ SBuf * LJ_FASTCALL lj_strfmt_putint(SBuf *sb, int32_t k)
 /* Add number to buffer. */
 SBuf * LJ_FASTCALL lj_strfmt_putnum(SBuf *sb, cTValue *o)
 {
-  return lj_strfmt_putfnum(sb, STRFMT_G14, o->n);
+  return lj_strfmt_putnumdef(sb, o->n);
 }
 #endif
 
@@ -365,6 +369,18 @@ SBuf *lj_strfmt_putfnum_uint(SBuf *sb, SFormat sf, lua_Number n)
 }
 
 /* Format stack arguments to buffer. */
+/* Check number argument for an integer format. */
+static lua_Number strfmt_checkint(lua_State *L, int arg)
+{
+  lua_Number n = lj_lib_checknum(L, arg);
+#if LJ_55
+  if (!(n >= -9223372036854775808.0 && n < 18446744073709551616.0 &&
+	n == lj_vm_floor(n)))  /* Lua 5.3+ needs an integer representation. */
+    lj_err_arg(L, arg, LJ_ERR_NOINTREP);
+#endif
+  return n;
+}
+
 int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 {
   int narg = (int)(L->top - L->base);
@@ -401,7 +417,7 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	  }
 	}
 #endif
-	lj_strfmt_putfnum_int(sb, sf, lj_lib_checknum(L, arg));
+	lj_strfmt_putfnum_int(sb, sf, strfmt_checkint(L, arg));
 	break;
       case STRFMT_UINT:
 	if (tvisint(o)) {
@@ -417,7 +433,7 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	  }
 	}
 #endif
-	lj_strfmt_putfnum_uint(sb, sf, lj_lib_checknum(L, arg));
+	lj_strfmt_putfnum_uint(sb, sf, strfmt_checkint(L, arg));
 	break;
       case STRFMT_NUM:
 	lj_strfmt_putfnum(sb, sf, lj_lib_checknum(L, arg));
@@ -517,6 +533,18 @@ GCstr * LJ_FASTCALL lj_strfmt_obj(lua_State *L, cTValue *o)
     return lj_str_newlit(L, "true");
   } else {
     char buf[8+2+2+16], *p = buf;
+#if LJ_55
+    GCtab *mt = tvistab(o) ? tabref(tabV(o)->metatable) :
+		tvisudata(o) ? tabref(udataV(o)->metatable) : NULL;
+    cTValue *name = mt ? lj_tab_getstr(mt, lj_str_newlit(L, "__name")) : NULL;
+    if (name && tvisstr(name)) {  /* Lua 5.4+: use __name as type name. */
+      SBuf *sb = lj_buf_tmp_(L);
+      lj_buf_putstr(sb, strV(name));
+      lj_buf_putmem(sb, ": ", 2);
+      sb->w = lj_strfmt_wptr(lj_buf_more(sb, 16+2), lj_obj_ptr(G(L), o));
+      return lj_buf_str(L, sb);
+    }
+#endif
     p = lj_buf_wmem(p, lj_typename(o), (MSize)strlen(lj_typename(o)));
     *p++ = ':'; *p++ = ' ';
     if (tvisfunc(o) && isffunc(funcV(o))) {

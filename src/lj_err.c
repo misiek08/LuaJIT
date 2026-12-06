@@ -968,6 +968,10 @@ LJ_NOINLINE void LJ_FASTCALL lj_err_run(lua_State *L)
     L->top = top+1;
     lj_vm_call(L, top, 1+1);  /* Stack: |errfunc|msg| -> |msg| */
   }
+#if LJ_55
+  if (tvisnil(L->top-1))  /* Lua 5.5 replaces a nil error object. */
+    setstrV(L, L->top-1, lj_str_newlit(L, "<no error object>"));
+#endif
   lj_err_throw(L, LUA_ERRRUN);
 }
 

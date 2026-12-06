@@ -84,6 +84,20 @@ LJLIB_ASM(next)			LJLIB_REC(.)
   return FFH_UNREACHABLE;
 }
 
+#if LJ_55
+/* Lua 5.3+ ipairs() iterator, which respects metamethods. */
+static int ipairs_aux_meta(lua_State *L)
+{
+  lua_Integer i = luaL_checkinteger(L, 2) + 1;
+  lua_pushinteger(L, i);
+  lua_gettable(L, 1);
+  if (lua_isnil(L, -1)) return 1;
+  lua_pushinteger(L, i);
+  lua_insert(L, -2);
+  return 2;
+}
+#endif
+
 #if LJ_52 || LJ_HASFFI
 static int ffh_pairs(lua_State *L, MMS mm)
 {
@@ -94,9 +108,17 @@ static int ffh_pairs(lua_State *L, MMS mm)
     copyTV(L, L->base-1-LJ_FR2, mo);  /* Replace callable. */
     return FFH_TAILCALL;
   } else {
+    GCfunc *fn = funcV(lj_lib_upvalue(L, 1));
     if (!tvistab(o)) lj_err_argt(L, 1, LUA_TTABLE);
+#if LJ_55
+    if (mm == MM_ipairs && tabref(tabV(o)->metatable)) {
+      fn = lj_func_newC(L, 0, tabref(fn->c.env));
+      fn->c.f = ipairs_aux_meta;
+      o = L->base;
+    }
+#endif
     if (LJ_FR2) { copyTV(L, o-1, o); o--; }
-    setfuncV(L, o-1, funcV(lj_lib_upvalue(L, 1)));
+    setfuncV(L, o-1, fn);
     if (mm == MM_pairs) setnilV(o+1); else setintV(o+1, 0);
     return FFH_RES(3);
   }

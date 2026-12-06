@@ -1348,7 +1348,8 @@ static void rec_mm_comp(jit_State *J, RecordIndex *ix, int op)
 #endif
   nomatch:
     /* Lookup failed. Retry with  __lt and swapped operands. */
-    if (!(op & 2)) break;  /* Already at __lt. Interpreter will throw. */
+    /* Already at __lt or no __le emulation in Lua 5.4+: interpreter throws. */
+    if (!(op & 2) || LJ_55) break;
     ix->tab = ix->key; ix->key = ix->val; ix->val = ix->tab;
     copyTV(J->L, &ix->tabv, &ix->keyv);
     copyTV(J->L, &ix->keyv, &ix->valv);
