@@ -763,6 +763,14 @@ static void build_subroutines(BuildCtx *ctx)
   |  b ->vm_call_dispatch_f
   |.  li NARGS8:RC, 16			// 2 args for func(t, k).
   |
+  |->vmeta_uclo:			// Call __close metamethod.
+  |  // TMP1 = BASE-FRAME_CONT, CRET1 = new base, stack = multres/cont|PC/...
+  |  move BASE, CRET1
+  |   subu PC, BASE, TMP1
+  |  lw LFUNC:RB, FRAME_FUNC(BASE)	// Guaranteed to be a function here.
+  |  b ->vm_call_dispatch_f
+  |.  li NARGS8:RC, 16			// 2 args for func(obj, err).
+  |
   |->vmeta_tgetr:
   |  load_got lj_tab_getinth
   |  call_intern lj_tab_getinth		// (GCtab *t, int32_t key)
@@ -4196,16 +4204,19 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_UCLO:
     |  // RA = level*8, RD = target
     |  lw TMP2, L->openupval
+    |  sw PC, SAVE_PC			// PC of the next ins. (for __close).
     |  branch_RD			// Do this first since RD is not saved.
     |  load_got lj_func_closeuv
     |   sw BASE, L->base
     |  beqz TMP2, >1
     |.  move CARG1, L
-    |  sw PC, SAVE_PC
     |  sw MULTRES, SAVE_MULTRES
     |  call_intern lj_func_closeuv	// (lua_State *L, TValue *level)
     |.  addu CARG2, BASE, RA
+    |  // Returns NULL (done) or the new base for a __close call.
     |  lw BASE, L->base
+    |  bnez CRET1, ->vmeta_uclo
+    |.  addiu TMP1, BASE, -FRAME_CONT
     |1:
     |  ins_next
     break;

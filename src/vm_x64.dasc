@@ -805,6 +805,16 @@ static void build_subroutines(BuildCtx *ctx)
   |  cleartp LFUNC:RB
   |  jmp ->vm_call_dispatch_f
   |
+  |->vmeta_uclo:			// Call __close metamethod.
+  |  // BASE = base, RC = new base, stack = multres/cont/PC/func/obj/nil
+  |  mov RA, RC
+  |  lea PC, [RA+FRAME_CONT]
+  |  sub PC, BASE
+  |  mov LFUNC:RB, [RA-16]		// Guaranteed to be a function here.
+  |  mov NARGS:RDd, 2+1			// 2 args for func(obj, err).
+  |  cleartp LFUNC:RB
+  |  jmp ->vm_call_dispatch_f
+  |
   |->vmeta_tgetr:
   |  mov CARG1, TAB:RB
   |  mov RB, BASE			// Save BASE.
@@ -3793,16 +3803,19 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     break;
   case BC_UCLO:
     |  ins_AD	// RA = level, RD = target
+    |  mov SAVE_PC, PC			// PC of the next ins. (for __close).
     |  branchPC RD			// Do this first to free RD.
     |  mov L:RB, SAVE_L
     |  cmp aword L:RB->openupval, 0
     |  je >1
     |  mov L:RB->base, BASE
-    |  mov SAVE_PC, PC
     |  lea CARG2, [BASE+RA*8]		// Caveat: CARG2 == BASE
     |  mov L:CARG1, L:RB		// Caveat: CARG1 == RA
     |  call extern lj_func_closeuv	// (lua_State *L, TValue *level)
+    |  // TValue * (__close call) or NULL (done) returned in rax (RC).
     |  mov BASE, L:RB->base
+    |  test RC, RC
+    |  jnz ->vmeta_uclo
     |1:
     |  ins_next
     break;

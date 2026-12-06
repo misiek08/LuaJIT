@@ -151,20 +151,52 @@ void LJ_FASTCALL lj_func_dropuv(lua_State *L, TValue *level)
   }
 }
 
-/* Close upvalues and to-be-closed variables. Called by BC_UCLO. */
-void LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level)
+static TValue *func_tbccall(lua_State *L, TValue *o, cTValue *err);
+
+/* Close upvalues and to-be-closed variables. Called by BC_UCLO.
+** Returns NULL when done or the base of a pending __close call. The VM
+** calls it with lj_cont_hook as continuation, which re-executes BC_UCLO
+** to close the remaining variables. This way __close may yield.
+*/
+TValue * LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level)
 {
-  if (func_closeuv(L, level)) {
-    TValue *top = curr_topL(L);
-    const BCIns *pc = cframe_pc(cframe_raw(L->cframe));
-    if (bc_op(*pc) == BC_RETM) {  /* Keep the results of a pending return. */
-      TValue *mtop = L->base + bc_a(*pc) + bc_d(*pc) +
-		     cframe_multres_n(cframe_raw(L->cframe)) - 1;
+  while (func_closeuv(L, level)) {
+    void *cf = cframe_raw(L->cframe);
+    const BCIns *pc = cframe_pc(cf);  /* Points after the BC_UCLO. */
+    const BCIns *tpc = pc + bc_j(pc[-1]);  /* Jump target. */
+    ptrdiff_t lvl = savestack(L, level);
+    TValue *top = curr_topL(L), *o;
+    cTValue *mo;
+    if (bc_op(*tpc) == BC_RETM) {  /* Keep the results of a pending return. */
+      TValue *mtop = L->base + bc_a(*tpc) + bc_d(*tpc) +
+		     cframe_multres_n(cf) - 1;
       if (mtop > top) top = mtop;
     }
     L->top = top;
-    lj_func_closetbc(L, level, niltv(L));
+    lj_state_checkstack(L, 3+2*LJ_FR2+2);
+    level = restorestack(L, lvl);
+    o = func_tbcpop(L, func_tbcfind(L, level));
+    mo = lj_meta_lookup(L, o, MM_close);
+    if (tvisfunc(mo)) {  /* Set up the call: multres|cont|pc|func|o|nil. */
+      top = L->top;
+      (top++)->u64 = cframe_multres(cf);
+      setcont(top, lj_cont_hook);
+      if (LJ_FR2) top++;
+      setframe_pc(top, pc-1);
+      top++;
+      copyTV(L, top, mo);
+      if (LJ_FR2) setnilV(top+1);
+      top += 1+LJ_FR2;
+      copyTV(L, top, o);
+      setnilV(top+1);
+      L->top = top+2;
+      return top;
+    }
+    /* Non-function: call it from C, so it cannot yield. */
+    lj_vm_call(L, func_tbccall(L, o, niltv(L)), 0+1);
+    level = restorestack(L, lvl);
   }
+  return NULL;
 }
 
 /* -- To-be-closed variables ---------------------------------------------- */

@@ -654,13 +654,14 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
     t = lj_tab_new(L, (uint32_t)n+1, 1);
     settabV(L, L->base + ra, t);  /* Anchor it first. */
     {  /* The next slot holds the helper for '...'. */
-      GCfunc *fn = gco2func(gcref(G(L)->gcroot[GCROOT_VARARGS]));
-      if (!fn) {
-	fn = lj_func_newC(L, 0, tabref(L->env));
+      GCobj *o = gcref(G(L)->gcroot[GCROOT_VARARGS]);
+      if (!o) {
+	GCfunc *fn = lj_func_newC(L, 0, tabref(L->env));
 	fn->c.f = meta_varargs;
-	setgcref(G(L)->gcroot[GCROOT_VARARGS], obj2gco(fn));
+	o = obj2gco(fn);
+	setgcref(G(L)->gcroot[GCROOT_VARARGS], o);
       }
-      setfuncV(L, L->base + ra+1, fn);
+      setfuncV(L, L->base + ra+1, gco2func(o));
     }
     if (n > 0) {
       o = frame_prevd(frame) + 1 + pt->numparams;
