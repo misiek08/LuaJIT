@@ -100,6 +100,10 @@ XCFLAGS=
 # Note: this does not provide full compatibility with Lua 5.2 at this time.
 #XCFLAGS+= -DLUAJIT_ENABLE_LUA52COMPAT
 #
+# Features from Lua 5.2-5.5 that might break existing code, e.g. 64 bit
+# semantics for the bit operators. Implies LUAJIT_ENABLE_LUA52COMPAT.
+#XCFLAGS+= -DLUAJIT_ENABLE_LUA55COMPAT
+#
 # Disable the JIT compiler, i.e. turn LuaJIT into a pure interpreter.
 #XCFLAGS+= -DLUAJIT_DISABLE_JIT
 #

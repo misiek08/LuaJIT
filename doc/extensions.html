@@ -331,6 +331,10 @@ enabled:
 <li><tt>io.lines()</tt> and <tt>file:lines()</tt> process
 <tt>io.read()</tt> options.</li>
 <li><tt>os.exit(status|true|false [,close])</tt>.</li>
+<li><tt>rawlen()</tt> library function.</li>
+<li><tt>table.pack()</tt> and <tt>table.unpack()</tt>
+(same as <tt>unpack()</tt>).</li>
+<li><tt>_ENV</tt>, see below.</li>
 <li><tt>package.searchpath(name, path [, sep [, rep]])</tt>.</li>
 <li><tt>package.loadlib(name, "*")</tt>.</li>
 <li><tt>debug.getinfo()</tt> returns <tt>nparams</tt> and <tt>isvararg</tt>
@@ -372,13 +376,13 @@ Other features are only enabled, if LuaJIT is built with
 <li><tt>goto</tt> is a keyword and not a valid variable name anymore.</li>
 <li><tt>break</tt> can be placed anywhere.</li>
 <li><tt>__lt</tt>, <tt>__le</tt> are invoked for mixed types.</li>
-<li><tt>__len</tt> for tables. <tt>rawlen()</tt> library function.</li>
+<li><tt>__len</tt> for tables.</li>
+<li><tt>__gc</tt> for tables. A table is marked for finalization, when a
+metatable with a <tt>__gc</tt> field is set.</li>
 <li><tt>pairs()</tt> and <tt>ipairs()</tt> check for <tt>__pairs</tt> and
 <tt>__ipairs</tt>.</li>
 <li><tt>coroutine.running()</tt> returns two results.</li>
 <li><tt>string.find()</tt> returns <tt>nil</tt> for out-of-range position.</li>
-<li><tt>table.pack()</tt> and <tt>table.unpack()</tt>
-(same as <tt>unpack()</tt>).</li>
 <li><tt>io.write()</tt> and <tt>file:write()</tt> return file handle
 instead of <tt>true</tt>.</li>
 <li><tt>os.execute()</tt> and <tt>pipe:close()</tt> return detailed
@@ -392,7 +396,16 @@ exit status.</li>
 Note: this provides only partial compatibility with Lua 5.2 at the
 language and Lua library level. LuaJIT is API+ABI-compatible with
 Lua&nbsp;5.1, which prevents implementing features that would otherwise
-break the Lua/C API and ABI (e.g. <tt>_ENV</tt>).
+break the Lua/C API and ABI.
+</p>
+<p>
+<tt>_ENV</tt> is supported at the parser level: a local variable or an
+upvalue named <tt>_ENV</tt> (e.g. <tt>local _ENV = t</tt> or a function
+parameter) redirects all free names in its scope to it. Otherwise
+<tt>_ENV</tt> refers to the environment of the current function
+(<tt>getfenv</tt>/<tt>setfenv</tt>), which is shared with closures created
+afterwards. An assignment to the implicit <tt>_ENV</tt> only changes the
+environment of the current function and needs a table.
 </p>
 
 <h2 id="lua53">Extensions from Lua 5.3</h2>
@@ -405,9 +418,106 @@ LuaJIT supports some extensions from Lua&nbsp;5.3:
 <li><tt>assert()</tt> accepts any type of error object.</li>
 <li><tt>table.move(a1, f, e, t [,a2])</tt>.</li>
 <li><tt>coroutine.isyieldable()</tt>.</li>
+<li>Floor division operator <tt>//</tt> and <tt>//=</tt>.</li>
+<li>Bit operator metamethods: <tt>__band</tt>, <tt>__bor</tt>,
+<tt>__bxor</tt>, <tt>__shl</tt>, <tt>__shr</tt>, <tt>__bnot</tt>.
+Floor division metamethod <tt>__idiv</tt>.</li>
+<li><tt>utf8</tt> library (with the Lua&nbsp;5.5 semantics).</li>
+<li><tt>string.pack()</tt>, <tt>string.unpack()</tt>,
+<tt>string.packsize()</tt>.</li>
+<li><tt>math.type()</tt>, <tt>math.tointeger()</tt>, <tt>math.ult()</tt>,
+<tt>math.maxinteger</tt>, <tt>math.mininteger</tt>.</li>
 <li>Lua/C API extensions:
 <tt>lua_isyieldable()</tt>
 </li>
+</ul>
+<p>
+LuaJIT has no integer subtype. Lua&nbsp;5.3 integers are emulated with
+numbers that have an exact integer value and with 64&nbsp;bit integer
+cdata (if the FFI is enabled):
+</p>
+<ul>
+<li><tt>math.type()</tt> returns <tt>"integer"</tt> for integral numbers
+and for integer cdata. <tt>math.type(1.0)</tt> is <tt>"integer"</tt>, too.</li>
+<li><tt>math.maxinteger</tt> and <tt>math.mininteger</tt> are
+<tt>int64_t</tt> cdata (or &plusmn;2<sup>53</sup>-1 without the FFI).</li>
+<li><tt>string.unpack()</tt> and <tt>math.tointeger()</tt> return
+<tt>int64_t</tt> cdata for integers beyond &plusmn;2<sup>53</sup>.</li>
+<li><tt>//</tt> uses floating-point semantics for numbers, e.g.
+<tt>1//0</tt> is <tt>inf</tt> and doesn't throw an error.
+It uses integer semantics for 64&nbsp;bit integer cdata.</li>
+<li>Numbers are never printed with a trailing <tt>.0</tt>.</li>
+</ul>
+
+<h2 id="lua54">Extensions from Lua 5.4</h2>
+<p>
+LuaJIT supports some extensions from Lua&nbsp;5.4:
+</p>
+<ul>
+<li>Local variable attributes: <tt>local x &lt;const&gt; = 1</tt> and
+<tt>local f &lt;close&gt; = obj</tt>.
+To-be-closed variables call <tt>__close</tt> when they go out of scope,
+on normal block exit, <tt>break</tt>, <tt>goto</tt>, <tt>return</tt> and
+when an error is thrown. Tail calls are disabled in their scope.</li>
+<li><tt>coroutine.close()</tt>. <tt>coroutine.wrap()</tt> closes the
+coroutine on errors.</li>
+<li><tt>warn()</tt>. Warnings are off by default, use
+<tt>warn("@on")</tt>.</li>
+<li><tt>collectgarbage("incremental"|"generational")</tt>. LuaJIT is always
+incremental.</li>
+</ul>
+<p>
+Limitations: a <tt>__close</tt> metamethod cannot yield. Closing the
+running coroutine with <tt>coroutine.close()</tt> is not supported.
+The variables are not closed for errors thrown inside JIT-compiled code
+by out-of-memory conditions.
+To-be-closed variables, <tt>//</tt>, named vararg tables and the implicit
+<tt>_ENV</tt> are not (fully) compiled by the JIT compiler.
+</p>
+
+<h2 id="lua55">Extensions from Lua 5.5</h2>
+<p>
+LuaJIT supports some extensions from Lua&nbsp;5.5:
+</p>
+<ul>
+<li>Global declarations: <tt>global x</tt>, <tt>global function f()</tt>,
+<tt>global x = 1</tt>, <tt>global &lt;const&gt; *</tt>. All free names
+must be declared in the scope of a global declaration.
+<tt>global</tt> is a soft keyword, i.e. it can still be used as a
+regular name.</li>
+<li>Prefix attributes: <tt>local &lt;const&gt; a, b = 1, 2</tt>.</li>
+<li>Named vararg tables: <tt>function f(...t)</tt>. The vararg table is
+read-only. Note: <tt>...</tt> always returns the original arguments.</li>
+<li><tt>table.create(nseq [,nrec])</tt>.</li>
+<li><tt>collectgarbage("param", name [,value])</tt> for <tt>pause</tt> and
+<tt>stepmul</tt>.</li>
+</ul>
+
+<h2 id="lua55compat">LUAJIT_ENABLE_LUA55COMPAT</h2>
+<p>
+Features from Lua&nbsp;5.2 to 5.5 that might break existing Lua&nbsp;5.1
+or LuaJIT code are only enabled, if LuaJIT is built with
+<tt>-DLUAJIT_ENABLE_LUA55COMPAT</tt>. This implies
+<tt>-DLUAJIT_ENABLE_LUA52COMPAT</tt>.
+</p>
+<ul>
+<li>Bit operators have Lua&nbsp;5.3 semantics: 64&nbsp;bit integers,
+e.g. <tt>1 &lt;&lt; 40</tt> is <tt>1099511627776</tt> and
+<tt>-1 &gt;&gt; 1</tt> is a positive number. Operands must have an
+exact integer representation. Results beyond &plusmn;2<sup>53</sup> are
+rounded to a number. The <tt>bit.*</tt> library is unchanged.</li>
+<li>The control variables of <tt>for</tt> loops are read-only.</li>
+<li>The generic <tt>for</tt> loop accepts a fourth value, which is closed
+like a to-be-closed variable.</li>
+<li>Numbers are converted to strings with enough digits to read them
+back, like Lua&nbsp;5.5.</li>
+<li>Integer formats of <tt>string.format()</tt> need numbers with an
+integer representation.</li>
+<li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
+<li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
+<li>A <tt>nil</tt> error object is replaced with
+<tt>"&lt;no error object&gt;"</tt>.</li>
+<li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>
 </ul>
 
 <h2 id="lj30_bp_syntax">Backported Syntax Extensions from LuaJIT 3.0</h2>
@@ -430,14 +540,15 @@ LuaJIT 2.1 supports some
   <li>Line Number Directive</li>
 </ul>
 <p>
-Not backported are:
-bit operator metamethods,
-floor division operator <tt>//</tt>,
-compound assignment metamethods,
-named vararg parameter <tt>...name</tt>.
+Not backported are compound assignment metamethods.
+Bit operator metamethods, the floor division operator <tt>//</tt> and
+named vararg parameters are supported as Lua&nbsp;5.3 to 5.5 extensions,
+see above.
 </p>
 <p>
 Bytecode that uses a bit operator can only be loaded by LuaJIT 2.1.1784535649 or higher.
+Bytecode that uses the Lua&nbsp;5.3 to 5.5 extensions can only be loaded
+by a LuaJIT with these extensions.
 </p>
 
 <h2 id="exceptions">C++ Exception Interoperability</h2>

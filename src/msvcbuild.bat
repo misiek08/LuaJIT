@@ -7,6 +7,7 @@
 @rem
 @rem   nogc64        disable LJ_GC64 mode for x64
 @rem   lua52compat   enable extra Lua 5.2 extensions
+@rem   lua55compat   enable extra Lua 5.2-5.5 extensions (implies lua52compat)
 @rem   debug         emit debug symbols
 @rem   amalg         amalgamated build
 @rem   static        create static lib to statically link into your project
@@ -65,6 +66,10 @@ if exist minilua.exe.manifest^
 @set DASC=vm_x86.dasc
 @set LJCOMPILE=%LJCOMPILE% /DLUAJIT_DISABLE_GC64
 :DA
+@if "%1" neq "lua55compat" goto :NOLUA55COMPAT
+@shift
+@set LJCOMPILE=%LJCOMPILE% /DLUAJIT_ENABLE_LUA55COMPAT
+:NOLUA55COMPAT
 @if "%1" neq "lua52compat" goto :NOLUA52COMPAT
 @shift
 @set LJCOMPILE=%LJCOMPILE% /DLUAJIT_ENABLE_LUA52COMPAT
