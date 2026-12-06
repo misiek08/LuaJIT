@@ -142,6 +142,7 @@ typedef struct FuncScope {
 #define VSTACK_CONST		0x08	/* Constant variable. */
 #define VSTACK_RO		0x10	/* Read-only variable (<const>). */
 #define VSTACK_TBC		0x20	/* To-be-closed variable (<close>). */
+#define VSTACK_GLOBAL		0x40	/* Global declaration. */
 
 /* Per-function state. */
 typedef struct FuncState {
@@ -1208,7 +1209,8 @@ static LJ_AINLINE int lex_isname(LexToken tok)
   return (tok == TK_name ||
 	  (!LJ_52 && tok == TK_goto) ||
 	  tok == TK_continue ||
-	  tok == TK_const);
+	  tok == TK_const ||
+	  tok == TK_global);
 }
 
 /* Check for string token. */
@@ -1311,10 +1313,50 @@ static void var_remove(LexState *ls, BCReg tolevel)
 /* Forward declaration. */
 static void fscope_uvmark(FuncState *fs, BCReg level);
 
+/* Find the global declaration in effect for a name. See Lua 5.5 searchvar().
+** vidx is the innermost local variable with that name or VINDEX_NONE.
+** Returns VINDEX_NONE if the local variable is in effect, the index of the
+** (collective) global declaration in effect or VINDEX_NONE-1 for the
+** implicit global declaration. Throws an error for undeclared names.
+*/
+static MSize var_globaldecl(LexState *ls, GCstr *name, MSize vidx)
+{
+  MSize g, coll = VINDEX_NONE;
+  int named = 0;
+  for (g = ls->ghead; g != VINDEX_NONE && (vidx == VINDEX_NONE || g > vidx);
+       g = ls->vstack[g].prev) {
+    GCstr *gn = strref(ls->vstack[g].name);
+    if (gn == NULL) {  /* Collective declaration. */
+      if (coll == VINDEX_NONE) coll = g;
+    } else if (gn == name) {  /* Explicit global declaration. */
+      return g;
+    } else {
+      named = 1;
+    }
+  }
+  if (vidx != VINDEX_NONE) return VINDEX_NONE;  /* Local variable. */
+  if (coll != VINDEX_NONE) return coll;
+  if (named)  /* Implicit 'global *' is void in scope of global declarations. */
+    lj_lex_error(ls, 0, LJ_ERR_XGUNDECL, strdata(name));
+  return VINDEX_NONE-1;  /* Global by default. */
+}
+
+/* Find innermost local variable with a name in the hash chain. */
+static MSize var_findlocal(LexState *ls, GCstr *name)
+{
+  MSize vidx = ls->vhash[var_hash(name)];
+  while (vidx != VINDEX_NONE && strref(ls->vstack[vidx].name) != name)
+    vidx = ls->vstack[vidx].prev;
+  return vidx;
+}
+
 /* Lookup variable name. */
 static MSize var_lookup(LexState *ls, ExpDesc *e, GCstr *name)
 {
   MSize vidx = ls->vhash[var_hash(name)];
+  if (ls->ghead != VINDEX_NONE &&
+      var_globaldecl(ls, name, var_findlocal(ls, name)) != VINDEX_NONE)
+    goto global;  /* Global declaration in effect. */
   while (vidx != VINDEX_NONE) {
     VarInfo *v = &ls->vstack[vidx];
     if (strref(v->name) == name) {
@@ -1362,9 +1404,10 @@ static MSize var_lookup(LexState *ls, ExpDesc *e, GCstr *name)
     }
     vidx = v->prev;
   }
+global:
   expr_init(e, VGLOBAL, 0);
   e->u.sval = name;
-  return vidx;
+  return VINDEX_NONE;
 }
 
 /* Check for const variable assignment. */
@@ -1374,6 +1417,10 @@ static void var_assign(LexState *ls, ExpDesc *e)
     VarInfo *v = &ls->vstack[e->u.s.aux];
     if ((v->info & (VSTACK_CONST|VSTACK_RO)))
       lj_lex_error(ls, 0, LJ_ERR_XCONSTA, strdata(strref(v->name)));
+  } else if (e->k == VGLOBAL && ls->ghead != VINDEX_NONE) {
+    MSize g = var_globaldecl(ls, e->u.sval, VINDEX_NONE);
+    if (g < VINDEX_NONE-1 && (ls->vstack[g].info & VSTACK_RO))
+      lj_lex_error(ls, 0, LJ_ERR_XCONSTA, strdata(e->u.sval));
   }
 }
 
@@ -1526,6 +1573,8 @@ static void fscope_end(FuncState *fs)
   LexState *ls = fs->ls;
   fs->bl = bl->prev;
   var_remove(ls, bl->nactvar);
+  while (ls->ghead != VINDEX_NONE && ls->ghead >= bl->vstart)
+    ls->ghead = ls->vstack[ls->ghead].prev;  /* Drop global declarations. */
   fs->freereg = fs->nactvar;
   lj_assertFS(bl->nactvar == fs->nactvar, "bad regalloc");
   if ((bl->flags & (FSCOPE_UPVAL|FSCOPE_NOCLOSE)) == FSCOPE_UPVAL)
@@ -1723,7 +1772,7 @@ static size_t fs_prep_var(LexState *ls, FuncState *fs, size_t *ofsvar)
   lastpc = 0;
   /* Store local variable names and compressed ranges. */
   for (ve = vs + ls->vtop, vs += fs->vbase; vs < ve; vs++) {
-    if (!gola_isgotolabel(vs)) {
+    if (!gola_isgotolabel(vs) && !(vs->info & VSTACK_GLOBAL)) {
       GCstr *s = strref(vs->name);
       BCPos startpc;
       char *p;
@@ -2708,6 +2757,9 @@ static uint8_t parse_attrib(LexState *ls, uint8_t defattr)
 static void parse_tbc(LexState *ls, BCReg reg)
 {
   FuncState *fs = ls->fs;
+  BCIns ins = fs->bcbase[fs->pc-1].ins;
+  if (bc_op(ins) == BC_GGET && bc_a(ins) == reg)  /* Reserved for 'global'. */
+    bcemit_AD(fs, BC_MOV, reg, reg);
   /* Check the value and register it. See lj_meta_istype(). */
   bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);
   fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
@@ -2783,6 +2835,99 @@ static void parse_local(LexState *ls, int vinfo)
     var_add(ls, nvars);
     if (tbcvar != ~(BCReg)0)
       parse_tbc(ls, ls->fs->nactvar - nvars + tbcvar);
+  }
+}
+
+/* Add a global declaration. Not yet in scope. */
+static MSize var_newglobal(LexState *ls, GCstr *name, uint8_t info)
+{
+  FuncState *fs = ls->fs;
+  MSize vtop = ls->vtop;
+  if (LJ_UNLIKELY(vtop >= ls->sizevstack)) {
+    if (ls->sizevstack >= LJ_MAX_VSTACK)
+      lj_lex_error(ls, 0, LJ_ERR_XLIMC, LJ_MAX_VSTACK);
+    lj_mem_growvec(ls->L, ls->vstack, ls->sizevstack, LJ_MAX_VSTACK, VarInfo);
+  }
+  /* NOBARRIER: name is anchored in fs->kt and ls->vstack is not a GCobj. */
+  setgcref(ls->vstack[vtop].name, obj2gco(name));
+  ls->vstack[vtop].startpc = ls->vstack[vtop].endpc = fs->pc;
+  ls->vstack[vtop].slot = 0;
+  ls->vstack[vtop].info = (uint8_t)(VSTACK_GLOBAL | info);
+  ls->vstack[vtop].prev = VINDEX_NONE;
+  ls->vtop = vtop+1;
+  return vtop;
+}
+
+/* Bring global declarations into scope. */
+static void var_addglobal(LexState *ls, MSize vidx)
+{
+  for (; vidx < ls->vtop; vidx++) {
+    lj_assertLS((ls->vstack[vidx].info & VSTACK_GLOBAL), "bad global decl");
+    ls->vstack[vidx].prev = (VarIndex)ls->ghead;
+    ls->ghead = (VarIndex)vidx;
+  }
+}
+
+/* Store to a declared global with a check that it's undefined. */
+static void global_store(FuncState *fs, GCstr *name, ExpDesc *e)
+{
+  ExpDesc v;
+  BCReg reg;
+  expr_toanyreg(fs, e);  /* Must be evaluated before the check. */
+  reg = fs->freereg;
+  bcreg_reserve(fs, 1);
+  expr_init(&v, VGLOBAL, 0);
+  v.u.sval = name;
+  expr_toreg(fs, &v, reg);  /* GGET followed by ISTYPE nil. */
+  bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);  /* See lj_meta_istype(). */
+  fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
+  bcreg_free(fs, reg);
+  expr_init(&v, VGLOBAL, 0);
+  v.u.sval = name;
+  bcemit_store(fs, &v, e);
+}
+
+/* Parse 'global' statement (Lua 5.5). */
+static void parse_global(LexState *ls, BCLine line)
+{
+  FuncState *fs = ls->fs;
+  lj_lex_next(ls);  /* Skip 'global'. */
+  if (lex_opt(ls, TK_function)) {  /* Global function declaration. */
+    GCstr *name = lex_str(ls);
+    ExpDesc b;
+    var_addglobal(ls, var_newglobal(ls, name, 0));  /* In scope for body. */
+    parse_body(ls, &b, 0, line);
+    global_store(fs, name, &b);
+    fs->bcbase[fs->pc - 1].line = line;  /* Set line for the store. */
+  } else {
+    uint8_t defattr = parse_attrib(ls, 0);
+    MSize vstart = ls->vtop;
+    BCReg nvars = 0, nexps, i;
+    if ((defattr & VSTACK_TBC)) lj_lex_error(ls, 0, LJ_ERR_XGTBC);
+    if (lex_opt(ls, '*')) {  /* Collective declaration. */
+      var_addglobal(ls, var_newglobal(ls, NULL, defattr));
+      return;
+    }
+    do {
+      GCstr *name = lex_str(ls);
+      uint8_t attr = parse_attrib(ls, defattr);
+      if ((attr & VSTACK_TBC)) lj_lex_error(ls, 0, LJ_ERR_XGTBC);
+      var_newglobal(ls, name, attr);
+      nvars++;
+    } while (lex_opt(ls, ','));
+    if (lex_opt(ls, '=')) {  /* Optional initialization. */
+      ExpDesc e;
+      BCReg base = fs->freereg;
+      nexps = expr_list(ls, &e);
+      assign_adjust(ls, nvars, nexps, &e);
+      for (i = 0; i < nvars; i++) {
+	ExpDesc v;
+	expr_init(&v, VNONRELOC, base+i);
+	global_store(fs, strref(ls->vstack[vstart+i].name), &v);
+      }
+      fs->freereg = base;
+    }
+    var_addglobal(ls, vstart);
   }
 }
 
@@ -3192,6 +3337,14 @@ static int parse_stmt(LexState *ls)
   case TK_local:
     parse_local(ls, 0);
     break;
+  case TK_global: {
+    LexToken tokx = lj_lex_lookahead(ls);
+    if (!(lex_isname(tokx) || tokx == '<' || tokx == '*' ||
+	  tokx == TK_function))
+      goto assign;  /* Soft keyword. */
+    parse_global(ls, line);
+    break;
+  }
   case TK_const: {
     LexToken tokx = lj_lex_lookahead(ls);
     if (!(lex_isname(tokx) || tokx == TK_function))
@@ -3268,6 +3421,7 @@ GCproto *lj_parse(LexState *ls)
   setstrV(L, L->top, ls->chunkname);  /* Anchor chunkname string. */
   incr_top(L);
   ls->level = 0;
+  ls->ghead = VINDEX_NONE;
   memset(ls->vhash, 0xff, sizeof(ls->vhash));
   fs_init(ls, &fs);
   fs.maxline = fs.minline = 0;

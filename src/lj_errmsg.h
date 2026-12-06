@@ -173,6 +173,9 @@ ERRDEF(XCONSTR,	"attempt to re-declare const variable " LUA_QS)
 ERRDEF(XCLOSE,	"variable " LUA_QS " got a non-closable value")
 ERRDEF(XATTRIB,	"unknown attribute " LUA_QS)
 ERRDEF(XTBCMULT,	"multiple to-be-closed variables in local list")
+ERRDEF(XGTBC,	"global variables cannot be to-be-closed")
+ERRDEF(XGUNDECL,	"variable " LUA_QS " not declared")
+ERRDEF(XGDEF,	"global " LUA_QS " already defined")
 ERRDEF(XLINEDIR,	"malformed line number directive")
 
 /* Bytecode reader errors. */
