@@ -19,6 +19,9 @@
 #include "lj_buf.h"
 #include "lj_tab.h"
 #if LJ_55
+#if LJ_HASFFI
+#include "lj_ctype.h"
+#endif
 #include "lj_meta.h"
 #include "lj_state.h"
 #include "lj_strfmt.h"
@@ -43,7 +46,12 @@
 static void tab_checkobj(lua_State *L, int narg, int what)
 {
   cTValue *o = L->base + narg-1;
-  if (o < L->top) {
+  if (o < L->top
+#if LJ_HASFFI
+      /* Integers beyond 2^53 are int64_t cdata, but behave like numbers. */
+      && !(tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64)
+#endif
+      ) {
     GCtab *mt = tvisudata(o) ? tabref(udataV(o)->metatable) :
 			       tabref(basemt_obj(G(L), o));
     if (mt && (!(what & TAB_R) || lj_meta_fast(L, mt, MM_index)) &&

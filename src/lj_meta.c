@@ -73,6 +73,12 @@ cTValue *lj_meta_lookup(lua_State *L, cTValue *o, MMS mm)
     mt = tabref(tabV(o)->metatable);
   else if (tvisudata(o))
     mt = tabref(udataV(o)->metatable);
+#if LJ_55 && LJ_HASFFI
+  else if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64 &&
+	   (mm == MM_index || mm == MM_newindex || mm == MM_len ||
+	    mm == MM_call || mm == MM_pairs || mm == MM_ipairs))
+    return niltv(L);  /* Integers beyond 2^53 raise the errors of numbers. */
+#endif
   else
     mt = tabref(basemt_obj(G(L), o));
   if (mt) {
@@ -696,8 +702,34 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
     lj_gc_objbarrier(L, fn, tabV(o));
     return;
   }
+#if !LJ_55
   if (tp == ~LJ_TTHREAD+1)  /* ISTYPE thread: zero numeric for loop step. */
     lj_err_msg(L, LJ_ERR_FORSTEP0);
+#else
+  if (tp == ~LJ_TTHREAD+1) {  /* ISTYPE thread: zero or NaN for loop step. */
+    TValue *o = L->base + ra - FORL_STEP;  /* Numeric for loop slots. */
+    TValue tmp[3];
+    lua_Number init, limit;
+    if (!(tvisnum(o+FORL_STEP) && tvisnan(o+FORL_STEP)))
+      lj_err_msg(L, LJ_ERR_FORSTEP0);
+    /* Lua 5.5 counts down for a NaN step: the loop runs once with the
+    ** initial value, unless it's less than the limit. Slots that may hold
+    ** a constant must not be changed here (see find_kinit() in lj_record.c).
+    ** Avoid a NaN index, where possible: not all VMs leave the loop for it.
+    */
+    copyTV(L, &tmp[0], o); copyTV(L, &tmp[1], o+1); copyTV(L, &tmp[2], o+2);
+    lj_meta_for(L, tmp);  /* Check and coerce copies, like BC_FORI. */
+    init = numberVnum(&tmp[0]);
+    limit = numberVnum(&tmp[1]);
+    if (limit != limit && init == init)  /* NaN limit (never a constant). */
+      setnumV(o+FORL_STOP, (limit = init));
+    if (!(init < limit) && init < HUGE_VAL && limit > -HUGE_VAL)
+      setnumV(o+FORL_STEP, -HUGE_VAL);  /* Run once: next index < limit. */
+    else
+      setnanV(o+FORL_STEP);  /* Negative NaN: skip or NaN index. */
+    return;
+  }
+#endif
   if (tp == ~LJ_TPROTO+1) {  /* ISTYPE proto: create named vararg table. */
     TValue *frame = L->base-1, *o;
     GCproto *pt = funcproto(curr_func(L));

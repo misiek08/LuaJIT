@@ -601,7 +601,11 @@ typedef struct GCState {
   GCSize threshold;	/* Memory threshold. */
   uint8_t currentwhite;	/* Current white color. */
   uint8_t state;	/* GC state. */
+#if LJ_55
+  uint8_t gcmode;	/* Lua 5.4+ GC mode. Only reported, see lib_base.c. */
+#else
   uint8_t unused0;
+#endif
 #if LJ_64
   uint8_t lightudnum;	/* Number of lightuserdata segments - 1. */
 #else
@@ -618,6 +622,9 @@ typedef struct GCState {
   GCSize estimate;	/* Estimate of memory actually in use. */
   MSize stepmul;	/* Incremental GC step granularity. */
   MSize pause;		/* Pause between successive GC cycles. */
+#if LJ_55
+  MSize param55[4];	/* Lua 5.4+ GC parameters without effect. */
+#endif
 #if LJ_64
   MRef lightudseg;	/* Upper bits of lightuserdata segments. */
 #endif
@@ -1091,7 +1098,13 @@ static LJ_AINLINE lua_Number numberVnum(cTValue *o)
 LJ_DATA const char *const lj_obj_typename[1+LUA_TCDATA+1];
 LJ_DATA const char *const lj_obj_itypename[~LJ_TNUMX+1];
 
+#if LJ_55 && LJ_HASFFI
+/* Integers beyond 2^53 are int64_t cdata, but have the type name "number". */
+LJ_FUNC const char *lj_obj_tname(cTValue *o);
+#define lj_typename(o)	lj_obj_tname(o)
+#else
 #define lj_typename(o)	(lj_obj_itypename[itypemap(o)])
+#endif
 
 /* Compare two objects without calling metamethods. */
 LJ_FUNC int LJ_FASTCALL lj_obj_equal(cTValue *o1, cTValue *o2);

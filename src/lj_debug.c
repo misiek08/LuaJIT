@@ -181,6 +181,36 @@ static const char *debug_varname(const GCproto *pt, BCPos pc, BCReg slot)
   return NULL;
 }
 
+#if LJ_55
+/* Check for a Lua 5.5 named vararg table. See proto_begin() in lj_parse.c. */
+static int debug_namedvarg(const GCproto *pt)
+{
+  const BCIns *bc = proto_bc(pt);
+  return (pt->flags & PROTO_VARARG) && pt->sizebc > 1 &&
+	 bc_op(bc[1]) == BC_ISTYPE && bc_d(bc[1]) == ~LJ_TPROTO+1;
+}
+
+/* Map a 0-based local variable number of Lua 5.5 to a slot number.
+** Lua 5.5 has no helper slot for '...' after a named vararg table.
+** Other vararg functions (but not the main chunk) of active frames have a
+** '(vararg table)' parameter in Lua 5.5, which is mapped to -1.
+*/
+static int32_t debug_slot55(const GCproto *pt, BCPos pc, BCReg n)
+{
+  if ((pt->flags & PROTO_VARARG) && n >= pt->numparams && pt->firstline &&
+      proto_varinfo(pt)) {
+    if (!debug_namedvarg(pt)) {
+      return n == pt->numparams ? -1 : (int32_t)n-1;
+    } else if (n > pt->numparams) {
+      const char *name = debug_varname(pt, pc, pt->numparams+1);
+      if (name && !strcmp(name, "(vararg)"))  /* Helper is active? */
+	return (int32_t)n+1;
+    }
+  }
+  return (int32_t)n;
+}
+#endif
+
 /* Get name of local variable from 1-based slot number and function/frame. */
 static TValue *debug_localname(lua_State *L, const lua_Debug *ar,
 			       const char **name, BCReg slot1)
@@ -195,25 +225,42 @@ static TValue *debug_localname(lua_State *L, const lua_Debug *ar,
   if ((int)slot1 < 0) {  /* Negative slot number is for varargs. */
     if (pc != NO_BCPOS) {
       GCproto *pt = funcproto(fn);
+#if LJ_55
+      /* The varargs have been copied to the named vararg table. */
+      if ((pt->flags & PROTO_VARARG) && !debug_namedvarg(pt)) {
+#else
       if ((pt->flags & PROTO_VARARG)) {
+#endif
 	slot1 = pt->numparams + (BCReg)(-(int)slot1);
 	if (frame_isvarg(frame)) {  /* Vararg frame has been set up? (pc!=0) */
 	  nextframe = frame;
 	  frame = frame_prevd(frame);
 	}
 	if (frame + slot1+LJ_FR2 < nextframe) {
-	  *name = "(*vararg)";
+	  *name = LJ_55 ? "(vararg)" : "(*vararg)";
 	  return frame+slot1;
 	}
       }
     }
     return NULL;
   }
+#if LJ_55
+  if (pc != NO_BCPOS && slot1 > 0) {
+    int32_t s = debug_slot55(funcproto(fn), pc, slot1-1);
+    if (s < 0) {  /* Lua 5.5 '(vararg table)': always nil, can't be set. */
+      *name = "(vararg table)";
+      setnilV(L->top);  /* Dummy slot. See lua_getlocal(), lua_setlocal(). */
+      return L->top;
+    }
+    slot1 = (BCReg)s+1;
+  }
+#endif
   if (pc != NO_BCPOS &&
       (*name = debug_varname(funcproto(fn), pc, slot1-1)) != NULL)
     ;
   else if (slot1 > 0 && frame + slot1+LJ_FR2 < nextframe)
-    *name = "(*temporary)";
+    *name = !LJ_55 ? "(*temporary)" :
+	    isluafunc(fn) ? "(temporary)" : "(C temporary)";
   return frame+slot1;
 }
 

@@ -74,8 +74,23 @@ LJLIB_PUSH("cdata")
 LJLIB_PUSH("table")
 LJLIB_PUSH(top-9)  /* userdata */
 LJLIB_PUSH("number")
+#if LJ_55
+LJLIB_ASM(type)			LJLIB_REC(.)
+{
+  /* Fallback for cdata. Integers beyond 2^53 are int64_t cdata. */
+  TValue *o = lj_lib_checkany(L, 1);
+  uint32_t t = itypemap(o);
+#if LJ_HASFFI
+  if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64) t = ~LJ_TNUMX;
+#endif
+  copyTV(L, L->base-1-LJ_FR2, lj_lib_upvalue(L, (int)t+1));
+  return FFH_RES(1);
+}
+#endif
+#if !LJ_55
 LJLIB_ASM_(type)		LJLIB_REC(.)
 /* Recycle the lj_lib_checkany(L, 1) from assert. */
+#endif
 
 /* -- Base library: iterators --------------------------------------------- */
 
@@ -154,7 +169,7 @@ LJLIB_ASM(ipairs)		LJLIB_REC(xpairs 1)
 /* -- Base library: getters and setters ----------------------------------- */
 
 LJLIB_ASM_(getmetatable)	LJLIB_REC(.)
-/* Recycle the lj_lib_checkany(L, 1) from assert. */
+/* Recycle the lj_lib_checkany(L, 1) from assert (or type with LJ_55). */
 
 #if LJ_55
 /* Lua 5.5 type error for the metatable argument. */
@@ -579,6 +594,7 @@ LJLIB_CF(gcinfo)
   return 1;
 }
 
+#if !LJ_55
 /* Lua 5.4/5.5 collectgarbage() options. LuaJIT is always incremental. */
 static int gc_luaopt(lua_State *L)
 {
@@ -603,9 +619,71 @@ static int gc_luaopt(lua_State *L)
   }
   return 0;
 }
+#endif
+
+#if LJ_55
+/* Lua 5.4+ options for collectgarbage(), following LUA_GCISRUNNING. */
+#define GC55_GEN	10
+#define GC55_INC	11
+#define GC55_PARAM	12
+#endif
 
 LJLIB_CF(collectgarbage)
 {
+#if LJ_55
+  /* LuaJIT has only an incremental GC. But like Lua 5.5, it remembers the
+  ** requested mode and the parameters of the generational GC (which have
+  ** no effect) and refuses to work from a finalizer.
+  */
+  global_State *g = G(L);
+  int opt = lj_lib_checkopt(L, 1, LUA_GCCOLLECT,  /* ORDER LUA_GC* */
+    "\4stop\7restart\7collect\5count\1\377\4step\10setpause\12setstepmul"
+    "\1\377\11isrunning\14generational\13incremental\5param");
+  int64_t arg = 0;
+  MSize *pv = NULL;
+  if (opt == GC55_PARAM) {
+    int p = lj_lib_checkopt(L, 2, -1,
+      "\10minormul\12majorminor\12minormajor\5pause\7stepmul\10stepsize");
+    pv = p == 3 ? &g->gc.pause : p == 4 ? &g->gc.stepmul :
+	 &g->gc.param55[p < 3 ? p : 3];
+    arg = (L->base+2 < L->top && !tvisnil(L->base+2)) ?
+	  lj_lib_checkint64(L, 3) : -1;
+  } else if (opt == LUA_GCSTEP) {
+    if (L->base+1 < L->top && !tvisnil(L->base+1))
+      arg = lj_lib_checkint64(L, 2);
+  } else if (opt == LUA_GCSETPAUSE || opt == LUA_GCSETSTEPMUL) {
+    arg = lj_lib_optint(L, 2, 0);
+  }
+  if ((g->hookmask & HOOK_GC) &&
+      opt != LUA_GCSETPAUSE && opt != LUA_GCSETSTEPMUL) {
+    if (opt == GC55_PARAM) setintV(L->top, -1); else setnilV(L->top);
+  } else if (opt == GC55_GEN || opt == GC55_INC) {
+    setstrV(L, L->top, g->gc.gcmode ? lj_str_newlit(L, "generational") :
+				      lj_str_newlit(L, "incremental"));
+    g->gc.gcmode = (opt == GC55_GEN);
+  } else if (opt == GC55_PARAM) {
+    setintV(L->top, (int32_t)*pv);
+    if (arg >= 0) *pv = arg > 0x7fffffff ? 0x7fffffff : (MSize)arg;
+  } else if (opt == LUA_GCCOUNT) {
+    setnumV(L->top, (lua_Number)g->gc.total/1024.0);
+  } else {
+    int stopped = (g->gc.threshold == LJ_MAX_MEM);
+    int32_t data = (int32_t)arg;
+    int res;
+    if (opt == LUA_GCSTEP)  /* The step size is in bytes, not in KB. */
+      data = arg <= 0 ? 0 : arg >= ((int64_t)0x3fffff << 10) ? 0x3fffff :
+	     (int32_t)((arg + 1023) >> 10);
+    res = lua_gc(L, opt, data);
+    if (stopped && (opt == LUA_GCCOLLECT || opt == LUA_GCSTEP))
+      g->gc.threshold = LJ_MAX_MEM;  /* Stay stopped. */
+    if (opt == LUA_GCSTEP || opt == LUA_GCISRUNNING)
+      setboolV(L->top, res);
+    else
+      setintV(L->top, res);
+  }
+  L->top++;
+  return 1;
+#else
   int opt;
   if (L->base < L->top && tvisstr(L->base) && gc_luaopt(L))
     return 1;
@@ -623,6 +701,7 @@ LJLIB_CF(collectgarbage)
   }
   L->top++;
   return 1;
+#endif
 }
 
 /* -- Base library: miscellaneous functions ------------------------------- */

@@ -1542,6 +1542,9 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |.ffunc_1 type
   |  mov RB, [BASE+4]
+#if LJ_55 && LJ_HASFFI
+  |  cmp RB, LJ_TCDATA; je ->fff_fallback  // int64_t cdata: number.
+#endif
   |.if X64
   |  mov RA, RB
   |  sar RA, 15

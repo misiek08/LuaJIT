@@ -25,6 +25,9 @@
 #include "lj_record.h"
 #include "lj_ffrecord.h"
 #include "lj_crecord.h"
+#if LJ_55 && LJ_HASFFI
+#include "lj_ctype.h"
+#endif
 #include "lj_dispatch.h"
 #include "lj_vm.h"
 #include "lj_strscan.h"
@@ -268,6 +271,16 @@ static void LJ_FASTCALL recff_type(jit_State *J, RecordFFData *rd)
     t = ~LJ_TNUMX;
   else if (LJ_64 && !LJ_GC64 && tvislightud(&rd->argv[0]))
     t = ~LJ_TLIGHTUD;
+#if LJ_55 && LJ_HASFFI
+  else if (tviscdata(&rd->argv[0])) {
+    /* Integers beyond 2^53 are int64_t cdata with type "number". */
+    int isi64 = (cdataV(&rd->argv[0])->ctypeid == CTID_INT64);
+    TRef trid = emitir(IRT(IR_FLOAD, IRT_U16), J->base[0], IRFL_CDATA_CTYPEID);
+    emitir(IRTG(isi64 ? IR_EQ : IR_NE, IRT_INT), trid,
+	   lj_ir_kint(J, CTID_INT64));
+    t = isi64 ? ~LJ_TNUMX : ~LJ_TCDATA;
+  }
+#endif
   else
     t = ~itype(&rd->argv[0]);
   J->base[0] = lj_ir_kstr(J, strV(&J->fn->c.upvalue[t]));

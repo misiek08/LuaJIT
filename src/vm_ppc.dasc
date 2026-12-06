@@ -1450,6 +1450,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  cmplwi NARGS8:RC, 8
   |   lwz CARG1, 0(BASE)
   |  blt ->fff_fallback
+#if LJ_55 && LJ_HASFFI
+  |  cmpwi CARG1, LJ_TCDATA		// int64_t cdata has type number.
+  |  beq ->fff_fallback
+#endif
   |  .gpr64 extsw CARG1, CARG1
   |  subfc TMP0, TISNUM, CARG1
   |  subfe TMP2, CARG1, CARG1

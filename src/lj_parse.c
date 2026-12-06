@@ -3292,16 +3292,26 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
     ExpDesc e;
     expr(ls, &e, 0);
     if (expr_isnumk_nojump(&e) && expr_numberV(&e) != 0) {
+      expr_tonextreg(fs, &e);  /* Constant steps are never NaN. */
+    } else {
+      /* Check for a zero or NaN step, see lj_meta_istype():
+      **   ISEQN step 0; JMP =>1; ISEQV step step; JMP =>2
+      ** 1:ISTYPE step thread
+      ** 2:
+      */
+      BCPos j1, j2;
+      BCReg reg;
       expr_tonextreg(fs, &e);
-    } else {  /* Check for a zero step: ISNEN step 0; JMP; ISTYPE step thread */
-      BCPos j;
-      expr_tonextreg(fs, &e);
+      reg = fs->freereg-1;
       expr_init(&e, VKNUM, 0);
       setnumV(&e.u.nval, 0);
-      bcemit_INS(fs, BCINS_AD(BC_ISNEN, fs->freereg-1, const_num(fs, &e)));
-      j = bcemit_jmp(fs);
-      bcemit_AD(fs, BC_ISTYPE, fs->freereg-1, ~LJ_TTHREAD+1);
-      jmp_tohere(fs, j);
+      bcemit_INS(fs, BCINS_AD(BC_ISEQN, reg, const_num(fs, &e)));
+      j1 = bcemit_jmp(fs);
+      bcemit_INS(fs, BCINS_AD(BC_ISEQV, reg, reg));
+      j2 = bcemit_jmp(fs);
+      jmp_tohere(fs, j1);
+      bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TTHREAD+1);
+      jmp_tohere(fs, j2);
     }
 #else
     expr_next(ls);

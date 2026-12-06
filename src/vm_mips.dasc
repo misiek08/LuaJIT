@@ -1165,6 +1165,11 @@ static void build_subroutines(BuildCtx *ctx)
   |  lw SFARG1HI, HI(BASE)
   |  beqz NARGS8:RC, ->fff_fallback
   |.  sltiu TMP0, SFARG1HI, LJ_TISNUM
+#if LJ_55 && LJ_HASFFI
+  |  li AT, LJ_TCDATA			// int64_t cdata has type number.
+  |  beq SFARG1HI, AT, ->fff_fallback
+  |.  nop
+#endif
   |  movn SFARG1HI, TISNUM, TMP0
   |  not TMP1, SFARG1HI
   |  sll TMP1, TMP1, 3

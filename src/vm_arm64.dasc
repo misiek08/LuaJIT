@@ -1077,6 +1077,10 @@ static void build_subroutines(BuildCtx *ctx)
   |.ffunc_1 type
   |  mov TMP0, #~LJ_TISNUM
   |  asr ITYPE, CARG1, #47
+#if LJ_55 && LJ_HASFFI
+  |  cmn ITYPE, #-LJ_TCDATA		// int64_t cdata has type number.
+  |  beq ->fff_fallback
+#endif
   |  cmn ITYPE, #~LJ_TISNUM
   |  csinv TMP1, TMP0, ITYPE, lo
   |  add TMP1, TMP1, #offsetof(GCfuncC, upvalue)/8
