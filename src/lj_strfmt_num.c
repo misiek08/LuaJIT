@@ -625,10 +625,10 @@ SBuf *lj_strfmt_putfnum(SBuf *sb, SFormat sf, lua_Number n)
 
 /* -- Conversions to strings ---------------------------------------------- */
 
+#if LJ_55
 /* Write number in the default format used by tostring() etc. */
 char *lj_strfmt_wnum(char *p, lua_Number n)
 {
-#if LJ_55
   /* Lua 5.5: use enough digits to read back the same number. */
   char *q = lj_strfmt_wfnum(NULL, STRFMT_G15, n, p);
   TValue tv;
@@ -638,9 +638,6 @@ char *lj_strfmt_wnum(char *p, lua_Number n)
 			STRSCAN_OPT_TONUM) == STRSCAN_NUM && tv.n == n))
     q = lj_strfmt_wfnum(NULL, STRFMT_G17, n, p);
   return q;
-#else
-  return lj_strfmt_wfnum(NULL, STRFMT_G14, n, p);
-#endif
 }
 
 /* Add number to buffer in the default format. */
@@ -649,12 +646,17 @@ SBuf *lj_strfmt_putnumdef(SBuf *sb, lua_Number n)
   sb->w = lj_strfmt_wnum(lj_buf_more(sb, STRFMT_MAXBUF_NUM), n);
   return sb;
 }
+#endif
 
 /* Convert number to string. */
 GCstr * LJ_FASTCALL lj_strfmt_num(lua_State *L, cTValue *o)
 {
   char buf[STRFMT_MAXBUF_NUM];
+#if LJ_55
   MSize len = (MSize)(lj_strfmt_wnum(buf, o->n) - buf);
+#else
+  MSize len = (MSize)(lj_strfmt_wfnum(NULL, STRFMT_G14, o->n, buf) - buf);
+#endif
   return lj_str_new(L, buf, len);
 }
 
