@@ -381,6 +381,51 @@ static lua_Number strfmt_checkint(lua_State *L, int arg)
   return n;
 }
 
+#if LJ_55
+/* Check a conversion specification like Lua 5.5. spec points to '%'. */
+static void strfmt_checkspec(lua_State *L, const char *spec)
+{
+  char form[32];
+  const char *flags, *p;
+  size_t len = strspn(spec+1, "-+#0 123456789.") + 1;
+  int prec = 1;
+  if (len >= sizeof(form)-10)
+    lj_err_caller(L, LJ_ERR_STRFMTL);
+  form[0] = '%';
+  memcpy(form+1, spec+1, len);
+  form[len+1] = '\0';
+  switch (spec[len]) {
+  case 'c': case 'p': flags = "-"; prec = 0; break;
+  case 'd': case 'i': flags = "-+0 "; break;
+  case 'u': flags = "-0"; break;
+  case 'o': case 'x': case 'X': flags = "-#0"; break;
+  case 'a': case 'A': case 'e': case 'E': case 'f': case 'g': case 'G':
+    flags = "-+#0 "; break;
+  case 'q':
+    if (len > 1) lj_err_caller(L, LJ_ERR_STRFMTQ);
+    return;
+  case 's':
+    if (len == 1) return;
+    flags = "-"; break;
+  default:
+    lj_err_callerv(L, LJ_ERR_STRFMT, form);
+    return;
+  }
+  p = form+1 + strspn(form+1, flags);
+  if (*p != '0') {  /* Up to two digits for width and precision. */
+    if (lj_char_isdigit((uint8_t)*p)) p++;
+    if (lj_char_isdigit((uint8_t)*p)) p++;
+    if (*p == '.' && prec) {
+      p++;
+      if (lj_char_isdigit((uint8_t)*p)) p++;
+      if (lj_char_isdigit((uint8_t)*p)) p++;
+    }
+  }
+  if (!lj_char_isalpha((uint8_t)*p))
+    lj_err_callerv(L, LJ_ERR_STRFMTS, form);
+}
+#endif
+
 int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 {
   int narg = (int)(L->top - L->base);
@@ -391,11 +436,19 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
   while ((sf = lj_strfmt_parse(&fs)) != STRFMT_EOF) {
     if (sf == STRFMT_LIT) {
       lj_buf_putmem(sb, fs.str, fs.len);
-    } else if (sf == STRFMT_ERR) {
+    } else if (sf == STRFMT_ERR && !LJ_55) {
       lj_err_callerv(L, LJ_ERR_STRFMT,
 		     strdata(lj_str_new(L, fs.str, fs.len)));
     } else {
       TValue *o = &L->base[arg++];
+#if LJ_55
+      if (arg > narg)  /* Lua 5.5 checks for an argument first. */
+	lj_err_arg(L, arg, LJ_ERR_STRFMTN);
+      strfmt_checkspec(L, fs.str);
+      if (sf == STRFMT_ERR)
+	lj_err_callerv(L, LJ_ERR_STRFMT,
+		       strdata(lj_str_new(L, fs.str, fs.len)));
+#endif
       if (arg > narg)
 	lj_err_arg(L, arg, LJ_ERR_NOVAL);
       switch (STRFMT_TYPE(sf)) {
@@ -442,6 +495,11 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	MSize len;
 	const char *s;
 	cTValue *mo;
+#if LJ_55
+	if ((sf & STRFMT_T_QUOTED) && !(tvisstr(o) || tvisbuf(o) ||
+	    tvisnumber(o) || tvisnil(o) || tvisbool(o)))
+	  lj_err_arg(L, arg, LJ_ERR_STRFMTLIT);
+#endif
 	if (LJ_UNLIKELY(!tvisstr(o) && !tvisbuf(o)) && retry >= 0 &&
 	    !tvisnil(mo = lj_meta_lookup(L, o, MM_tostring))) {
 	  /* Call __tostring metamethod once. */
@@ -471,6 +529,10 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	  len = str->len;
 	  s = strdata(str);
 	}
+#if LJ_55
+	if (sf != STRFMT_S && !(sf & STRFMT_T_QUOTED) && memchr(s, 0, len))
+	  lj_err_arg(L, arg, LJ_ERR_PACKZERO);
+#endif
 	if ((sf & STRFMT_T_QUOTED))
 	  strfmt_putquotedlen(sb, s, len);  /* No formatting. */
 	else

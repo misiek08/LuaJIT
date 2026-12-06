@@ -518,6 +518,9 @@ integer representation.</li>
 <li>A <tt>nil</tt> error object is replaced with
 <tt>"&lt;no error object&gt;"</tt>.</li>
 <li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>
+<li>Error messages and tracebacks use the Lua&nbsp;5.5 formats, e.g.
+<tt>attempt to call a nil value (global 'f')</tt> or
+<tt>[C]: in function 'string.rep'</tt>.</li>
 </ul>
 
 <h2 id="lj30_bp_syntax">Backported Syntax Extensions from LuaJIT 3.0</h2>

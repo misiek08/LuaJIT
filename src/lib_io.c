@@ -87,7 +87,11 @@ static IOFileUD *io_file_open(lua_State *L, const char *mode)
   IOFileUD *iof = io_file_new(L);
   iof->fp = fopen(fname, mode);
   if (iof->fp == NULL)
+#if LJ_55
+    lj_err_callerv(L, LJ_ERR_IOOPEN, fname, strerror(errno));
+#else
     luaL_argerror(L, 1, lj_strfmt_pushf(L, "%s: %s", fname, strerror(errno)));
+#endif
   return iof;
 }
 
@@ -216,7 +220,11 @@ static int io_file_read(lua_State *L, IOFileUD *iof, int start)
       } else if (tvisnumber(L->base+n)) {
 	ok = io_file_readlen(L, fp, (MSize)lj_lib_checkint(L, n+1));
       } else {
+#if LJ_55
+	lj_err_argt(L, n+1, LUA_TSTRING);
+#else
 	lj_err_arg(L, n+1, LJ_ERR_INVOPT);
+#endif
       }
     }
   }
@@ -414,7 +422,16 @@ LJLIB_CF(io_open)
   const char *fname = strdata(lj_lib_checkstr(L, 1));
   GCstr *s = lj_lib_optstr(L, 2);
   const char *mode = s ? strdata(s) : "r";
-  IOFileUD *iof = io_file_new(L);
+  IOFileUD *iof;
+#if LJ_55
+  {  /* Lua 5.5 only accepts the modes [rwa]%+?b*. */
+    const char *m = mode;
+    if (!(*m && strchr("rwa", *m++) && (*m != '+' || (++m, 1)) &&
+	  strspn(m, "b") == strlen(m)))
+      lj_err_arg(L, 2, LJ_ERR_IOMODE);
+  }
+#endif
+  iof = io_file_new(L);
   iof->fp = fopen(fname, mode);
   return iof->fp != NULL ? 1 : luaL_fileresult(L, 0, fname);
 }
@@ -425,7 +442,12 @@ LJLIB_CF(io_popen)
   const char *fname = strdata(lj_lib_checkstr(L, 1));
   GCstr *s = lj_lib_optstr(L, 2);
   const char *mode = s ? strdata(s) : "r";
-  IOFileUD *iof = io_file_new(L);
+  IOFileUD *iof;
+#if LJ_55
+  if (!((mode[0] == 'r' || mode[0] == 'w') && mode[1] == '\0'))
+    lj_err_arg(L, 2, LJ_ERR_IOMODE);
+#endif
+  iof = io_file_new(L);
   iof->type = IOFILE_TYPE_PIPE;
 #if LJ_TARGET_POSIX
   fflush(NULL);
@@ -473,7 +495,8 @@ LJLIB_CF(io_flush)		LJLIB_REC(io_flush GCROOT_IO_OUTPUT)
 static int io_std_getset(lua_State *L, ptrdiff_t id, const char *mode)
 {
   if (L->base < L->top && !tvisnil(L->base)) {
-    if (tvisudata(L->base)) {
+    if (tvisudata(L->base) ||
+	(LJ_55 && !tvisstr(L->base) && !tvisnumber(L->base))) {
       io_tofile(L);
       L->top = L->base+1;
     } else {
@@ -543,6 +566,10 @@ static GCobj *io_std_new(lua_State *L, FILE *fp, const char *name)
 LUALIB_API int luaopen_io(lua_State *L)
 {
   LJ_LIB_REG(L, NULL, io_method);
+#if LJ_55
+  lua_pushliteral(L, LUA_FILEHANDLE);
+  lua_setfield(L, -2, "__name");  /* Type name for error messages. */
+#endif
   copyTV(L, L->top, L->top-1); L->top++;
   lua_setfield(L, LUA_REGISTRYINDEX, LUA_FILEHANDLE);
   LJ_LIB_REG(L, LUA_IOLIBNAME, io);

@@ -218,6 +218,16 @@ static cTValue *str2num(cTValue *o, TValue *n)
     return NULL;
 }
 
+#if LJ_55
+/* Lua 5.5 handles arithmetic on strings with string metamethods. */
+static void meta_strarith(lua_State *L, cTValue *rb, cTValue *rc, MMS mm)
+{
+  if (tvisstr(rb) || tvisstr(rc))
+    lj_err_msgv(L, LJ_ERR_BADSTRAR, strdata(mmname_str(G(L), mm)) + 2,
+		lj_typename(rb), lj_typename(rc));
+}
+#endif
+
 /* Helper for arithmetic instructions. Coercion, metamethod. */
 TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
 		      BCReg op)
@@ -234,6 +244,9 @@ TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
     if (tvisnil(mo)) {
       mo = lj_meta_lookup(L, rc, mm);
       if (tvisnil(mo)) {
+#if LJ_55
+	meta_strarith(L, rb, rc, mm);
+#endif
 	if (str2num(rb, &tempb) == NULL) rc = rb;
 	lj_err_optype(L, rc, LJ_ERR_OPARITH);
 	return NULL;  /* unreachable */
@@ -245,11 +258,12 @@ TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
 
 #if LJ_55
 /* Convert number to int64_t. Lua 5.3+ semantics: must be an exact integer. */
-static int64_t meta_num2i64(lua_State *L, lua_Number n)
+static int64_t meta_num2i64(lua_State *L, cTValue *o)
 {
+  lua_Number n = numberVnum(o);
   if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0) ||
       n != lj_vm_floor(n))
-    lj_err_msg(L, LJ_ERR_NOINTREP);
+    lj_err_nointrep(L, o);
   return (int64_t)n;
 }
 
@@ -293,6 +307,9 @@ TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
     if (tvisnil(mo)) {
       mo = lj_meta_lookup(L, rc, mm);
       if (tvisnil(mo)) {
+#if LJ_55
+	meta_strarith(L, rb, rc, mm);
+#endif
 	if (str2num(rb, &tempb) == NULL) rc = rb;
 	lj_err_optype(L, rc, LJ_ERR_OPARITH);
 	return NULL;  /* unreachable */
@@ -315,8 +332,8 @@ TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
     uint64_t b, c;
 #if LJ_55
     if (!tviscdata(rb) && !tviscdata(rc)) {  /* Lua 5.3+ 64 bit semantics. */
-      b = (uint64_t)meta_num2i64(L, numberVnum(rb));
-      c = (uint64_t)meta_num2i64(L, numberVnum(rc));
+      b = (uint64_t)meta_num2i64(L, rb);
+      c = (uint64_t)meta_num2i64(L, rc);
       switch (op) {
       case BC_BNOT: b = ~b; break;
       case BC_BAND: b &= c; break;
@@ -373,8 +390,8 @@ TValue *lj_meta_bitop(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
 #else
   {
 #if LJ_55
-    uint64_t b = (uint64_t)meta_num2i64(L, numberVnum(rb));
-    uint64_t c = (uint64_t)meta_num2i64(L, numberVnum(rc));
+    uint64_t b = (uint64_t)meta_num2i64(L, rb);
+    uint64_t c = (uint64_t)meta_num2i64(L, rc);
     switch (op) {
     case BC_BNOT: b = ~b; break;
     case BC_BAND: b &= c; break;
@@ -676,8 +693,12 @@ void lj_meta_call(lua_State *L, TValue *func, TValue *top)
 {
   cTValue *mo = lj_meta_lookup(L, func, MM_call);
   TValue *p;
-  if (!tvisfunc(mo))
+  if (!tvisfunc(mo)) {
+#if LJ_55
+    if (!tvisnil(mo)) copyTV(L, func, mo);  /* Report non-callable __call. */
+#endif
     lj_err_optype_call(L, func);
+  }
   for (p = top; p > func+2*LJ_FR2; p--) copyTV(L, p, p-1);
   if (LJ_FR2) copyTV(L, func+2, func);
   copyTV(L, func, mo);

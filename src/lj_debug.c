@@ -251,10 +251,87 @@ const char *lj_debug_uvnamev(cTValue *o, uint32_t idx, TValue **tvp, GCobj **op)
   return NULL;
 }
 
+#if LJ_55
+static const char *debug_slotname(GCproto *pt, const BCIns *ip, BCReg slot,
+				  const char **name, int basic);
+
+/* Check whether a table operand is the environment (like Lua 5.5 isEnv). */
+static const char *debug_isenv(GCproto *pt, const BCIns *ip, BCReg slot)
+{
+  const char *name = NULL;
+  const char *kind = debug_slotname(pt, ip, slot, &name, 1);
+  return (kind && *kind != 'c' && !strcmp(name, "_ENV")) ? "global" : "field";
+}
+
+/* Deduce name of an object from slot number and PC (Lua 5.5 rules).
+** Only locals, upvalues, string constants and moves are followed if basic.
+*/
+static const char *debug_slotname(GCproto *pt, const BCIns *ip, BCReg slot,
+				  const char **name, int basic)
+{
+  const char *lname;
+restart:
+  lname = debug_varname(pt, proto_bcpos(pt, ip), slot);
+  if (lname != NULL) { *name = lname; return "local"; }
+  while (--ip > proto_bc(pt)) {
+    BCIns ins = *ip;
+    BCOp op = bc_op(ins);
+    BCReg ra = bc_a(ins);
+    if (bcmode_a(op) == BCMbase) {
+      if (slot >= ra && (op != BC_KNIL || slot <= bc_d(ins)))
+	return NULL;
+    } else if (bcmode_a(op) == BCMdst && ra == slot) {
+      switch (op) {
+      case BC_MOV:
+	slot = bc_d(ins);
+	goto restart;
+      case BC_UGET:
+	*name = lj_debug_uvname(pt, bc_d(ins));
+	return "upvalue";
+      case BC_KSTR:
+	*name = strdata(gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_d(ins))));
+	return "constant";
+      default:
+	break;
+      }
+      if (basic) return NULL;
+      switch (op) {
+      case BC_GGET:
+	*name = strdata(gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_d(ins))));
+	return "global";
+      case BC_TGETS:
+	*name = strdata(gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_c(ins))));
+	if (ip > proto_bc(pt)) {
+	  BCIns insp = ip[-1];
+	  if (bc_op(insp) == BC_MOV && bc_a(insp) == ra+1+LJ_FR2 &&
+	      bc_d(insp) == bc_b(ins))
+	    return "method";
+	}
+	return debug_isenv(pt, ip, bc_b(ins));
+      case BC_TGETV: {
+	const char *kind = debug_slotname(pt, ip, bc_c(ins), name, 1);
+	if (!(kind && *kind == 'c')) *name = "?";
+	return debug_isenv(pt, ip, bc_b(ins));
+	}
+      case BC_TGETB:
+	*name = "integer index";
+	return "field";
+      default:
+	return NULL;
+      }
+    }
+  }
+  return NULL;
+}
+#endif
+
 /* Deduce name of an object from slot number and PC. */
 const char *lj_debug_slotname(GCproto *pt, const BCIns *ip, BCReg slot,
 			      const char **name)
 {
+#if LJ_55
+  return debug_slotname(pt, ip, slot, name, 0);
+#else
   const char *lname;
 restart:
   lname = debug_varname(pt, proto_bcpos(pt, ip), slot);
@@ -292,7 +369,77 @@ restart:
     }
   }
   return NULL;
+#endif
 }
+
+#if LJ_55
+/* Get the current value of what the bytecode loaded into a slot, if known.
+** Only follows locals below top, upvalues, globals and raw string fields.
+*/
+static cTValue *debug_slotvalue(GCfunc *fn, cTValue *base, const BCIns *ip,
+				BCReg slot, BCReg top)
+{
+  GCproto *pt = funcproto(fn);
+restart:
+  if (debug_varname(pt, proto_bcpos(pt, ip), slot))
+    return slot < top ? base + slot : NULL;
+  while (--ip > proto_bc(pt)) {
+    BCIns ins = *ip;
+    BCOp op = bc_op(ins);
+    if (bcmode_a(op) == BCMbase) {
+      if (slot >= bc_a(ins) && (op != BC_KNIL || slot <= bc_d(ins)))
+	return NULL;
+    } else if (bcmode_a(op) == BCMdst && bc_a(ins) == slot) {
+      switch (op) {
+      case BC_MOV:
+	slot = bc_d(ins);
+	goto restart;
+      case BC_UGET:
+	return uvval(&gcref(fn->l.uvptr[bc_d(ins)])->uv);
+      case BC_GGET:
+	return lj_tab_getstr(tabref(fn->l.env),
+			     gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_d(ins))));
+      case BC_TGETS: {
+	cTValue *o = debug_slotvalue(fn, base, ip, bc_b(ins), top);
+	if (o && tvistab(o))
+	  return lj_tab_getstr(tabV(o),
+			       gco2str(proto_kgc(pt, ~(ptrdiff_t)bc_c(ins))));
+	return NULL;
+	}
+      default:
+	return NULL;
+      }
+    }
+  }
+  return NULL;
+}
+
+/* Check whether a frame has been entered by a tail call.
+** LuaJIT keeps no record of tail calls. But if the function named by the
+** call instruction of the caller is a different function, it must be one.
+*/
+static int debug_istailcall(lua_State *L, cTValue *frame)
+{
+  cTValue *pframe, *o;
+  GCfunc *fn;
+  BCPos pc;
+  if (frame <= tvref(L->stack)+LJ_FR2)
+    return 0;
+  if (frame_isvarg(frame))
+    frame = frame_prevd(frame);
+  pframe = frame_prev(frame);
+  fn = frame_func(pframe);
+  pc = debug_framepc(L, fn, frame);
+  if (pc != NO_BCPOS) {
+    const BCIns *ip = &proto_bc(funcproto(fn))[pc];
+    if (bc_op(*ip) == BC_CALL || bc_op(*ip) == BC_CALLM) {
+      o = debug_slotvalue(fn, pframe+1, ip, bc_a(*ip), bc_a(*ip));
+      return o && tvisfunc(o) && funcV(o) != frame_func(frame);
+    }
+  }
+  return 0;
+}
+#endif
 
 /* Deduce function name from caller of a frame. */
 const char *lj_debug_funcname(lua_State *L, cTValue *frame, const char **name)
@@ -302,6 +449,10 @@ const char *lj_debug_funcname(lua_State *L, cTValue *frame, const char **name)
   BCPos pc;
   if (frame <= tvref(L->stack)+LJ_FR2)
     return NULL;
+#if LJ_55
+  if (debug_istailcall(L, frame))
+    return NULL;  /* Lua 5.5 has no name for tail calls. */
+#endif
   if (frame_isvarg(frame))
     frame = frame_prevd(frame);
   pframe = frame_prev(frame);
@@ -313,10 +464,19 @@ const char *lj_debug_funcname(lua_State *L, cTValue *frame, const char **name)
     MMS mm = bcmode_mm(bc_op(*ip));
     if (mm == MM_call) {
       BCReg slot = bc_a(*ip);
+#if LJ_55
+      if (bc_op(*ip) == BC_ITERC || bc_op(*ip) == BC_ITERN) {
+	*name = "for iterator";
+	return "for iterator";
+      }
+#endif
       if (bc_op(*ip) == BC_ITERC) slot -= 3;
       return lj_debug_slotname(pt, ip, slot, name);
     } else if (mm != MM__MAX) {
       *name = strdata(mmname_str(G(L), mm));
+#if LJ_55
+      if (mm != MM_gc) *name += 2;  /* Lua 5.5 strips the "__". */
+#endif
       return "metamethod";
     }
   }
@@ -496,6 +656,10 @@ int lj_debug_getinfo(lua_State *L, const char *what, lj_Debug *ar, int ext)
 	ar->namewhat = "";
 	ar->name = NULL;
       }
+#if LJ_55
+    } else if (*what == 't') {
+      if (ext) ar->istailcall = frame ? debug_istailcall(L, frame) : 0;
+#endif
     } else if (*what == 'f') {
       opt_f = 1;
     } else if (*what == 'L') {
@@ -657,6 +821,118 @@ void lj_debug_dumpstack(lua_State *L, SBuf *sb, const char *fmt, int depth)
 }
 #endif
 
+#if LJ_55
+/* Search a table at the top of the stack for an object (like Lua 5.5).
+** Leaves the field name on the stack and returns 1 if found.
+*/
+static int debug_findfield(lua_State *L, int objidx, int level)
+{
+  if (level == 0 || !lua_istable(L, -1))
+    return 0;
+  lua_pushnil(L);
+  while (lua_next(L, -2)) {
+    if (lua_type(L, -2) == LUA_TSTRING) {
+      if (lua_rawequal(L, objidx, -1)) {
+	lua_pop(L, 1);
+	return 1;
+      } else if (!(level == 2 && !strcmp(lua_tostring(L, -2), "_G")) &&
+		 debug_findfield(L, objidx, level - 1)) {
+	lua_pushliteral(L, ".");
+	lua_replace(L, -3);
+	lua_concat(L, 3);  /* lib_name.field_name */
+	return 1;
+      }
+    }
+    lua_pop(L, 1);
+  }
+  return 0;
+}
+
+/* Search all loaded modules for the function at the top of the stack.
+** Replaces it with its name and returns 1 if found, else pops it.
+*/
+int lj_debug_globalname(lua_State *L)
+{
+  int top = lua_gettop(L);
+  if (lua_checkstack(L, 8)) {
+    lua_getfield(L, LUA_REGISTRYINDEX, "_LOADED");
+    /* Search _G last, since it may have aliases, e.g. unpack. */
+    if (debug_findfield(L, top, 2) ||
+	(lua_getfield(L, -1, "_G"), debug_findfield(L, top, 1))) {
+      lua_replace(L, top);
+      lua_settop(L, top);
+      return 1;
+    }
+  }
+  lua_settop(L, top-1);
+  return 0;
+}
+
+/* Number of frames for the leading and trailing part of a traceback. */
+#define TRACEBACK_LEVELS1	10
+#define TRACEBACK_LEVELS2	11
+
+/* Find the last stack level. */
+static int debug_lastlevel(lua_State *L)
+{
+  lua_Debug ar;
+  int li = 1, le = 1;
+  while (lua_getstack(L, le, &ar)) { li = le; le *= 2; }
+  while (li < le) {
+    int m = (li + le)/2;
+    if (lua_getstack(L, m, &ar)) li = m + 1;
+    else le = m;
+  }
+  return le - 1;
+}
+
+/* Lua 5.5 traceback format. */
+LUALIB_API void luaL_traceback (lua_State *L, lua_State *L1, const char *msg,
+				int level)
+{
+  int top = (int)(L->top - L->base);
+  int last = debug_lastlevel(L1);
+  int limit2show = (last - level > TRACEBACK_LEVELS1 + TRACEBACK_LEVELS2) ?
+		   TRACEBACK_LEVELS1 : -1;
+  lj_Debug ar;
+  if (msg) lua_pushfstring(L, "%s\n", msg);
+  lua_pushliteral(L, "stack traceback:");
+  while (lua_getstack(L1, level++, (lua_Debug *)&ar)) {
+    if (limit2show-- == 0) {
+      int n = last - level - TRACEBACK_LEVELS2 + 1;
+      lua_pushfstring(L, "\n\t...\t(skipping %d levels)", n);
+      level += n;
+    } else {
+      lj_debug_getinfo(L1, "Slntf", &ar, 1);
+      lua_xmove(L1, L, 1);  /* Move function. */
+      if (ar.currentline <= 0)
+	lua_pushfstring(L, "\n\t%s: in ", ar.short_src);
+      else
+	lua_pushfstring(L, "\n\t%s:%d: in ", ar.short_src, ar.currentline);
+      lua_insert(L, -2);  /* Function on top again. */
+      if (*ar.namewhat) {
+	lua_pop(L, 1);
+	lua_pushfstring(L, "%s '%s'", ar.namewhat, ar.name);
+      } else if (*ar.what == 'm') {
+	lua_pop(L, 1);
+	lua_pushliteral(L, "main chunk");
+      } else if (lj_debug_globalname(L)) {
+	lua_pushfstring(L, "function '%s'", lua_tostring(L, -1));
+	lua_remove(L, -2);
+      } else if (*ar.what != 'C') {
+	lua_pushfstring(L, "function <%s:%d>", ar.short_src, ar.linedefined);
+      } else {
+	lua_pushliteral(L, "?");
+      }
+      if (ar.istailcall)
+	lua_pushliteral(L, "\n\t(...tail calls...)");
+    }
+    if ((int)(L->top - L->base) - top >= 15)
+      lua_concat(L, (int)(L->top - L->base) - top);
+  }
+  lua_concat(L, (int)(L->top - L->base) - top);
+}
+#else
 /* Number of frames for the leading and trailing part of a traceback. */
 #define TRACEBACK_LEVELS1	12
 #define TRACEBACK_LEVELS2	10
@@ -707,4 +983,4 @@ LUALIB_API void luaL_traceback (lua_State *L, lua_State *L1, const char *msg,
   }
   lua_concat(L, (int)(L->top - L->base) - top);
 }
-
+#endif

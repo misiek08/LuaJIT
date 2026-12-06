@@ -71,7 +71,8 @@ LJLIB_CF(os_rename)
 {
   const char *fromname = luaL_checkstring(L, 1);
   const char *toname = luaL_checkstring(L, 2);
-  return luaL_fileresult(L, rename(fromname, toname) == 0, fromname);
+  return luaL_fileresult(L, rename(fromname, toname) == 0,
+			 LJ_55 ? NULL : fromname);
 }
 
 LJLIB_CF(os_tmpname)
@@ -153,6 +154,56 @@ static int getboolfield(lua_State *L, const char *key)
   return res;
 }
 
+#if LJ_55
+/* Get a date field. Errors like in Lua 5.5. */
+static int getfield(lua_State *L, const char *key, int d, int delta)
+{
+  int res;
+  lua_getfield(L, -1, key);
+  if (lua_isnumber(L, -1)) {
+    lua_Number n = lua_tonumber(L, -1);
+    if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
+	  (lua_Number)(int64_t)n == n))
+      lj_err_callerv(L, LJ_ERR_OSDATEI, key);
+    n -= delta;
+    if (!(n >= -2147483648.0 && n <= 2147483647.0))
+      lj_err_callerv(L, LJ_ERR_OSDATEB, key);
+    res = (int)n;
+  } else {
+    if (!lua_isnil(L, -1))
+      lj_err_callerv(L, LJ_ERR_OSDATEI, key);
+    if (d < 0)
+      lj_err_callerv(L, LJ_ERR_OSDATEF, key);
+    res = d;
+  }
+  lua_pop(L, 1);
+  return res;
+}
+
+#if LJ_TARGET_WINDOWS
+#define OS_DATEOPT	"aAbBcdHIjmMpSUwWxXyYzZ%" \
+			"||" "#c#x#d#H#I#j#m#M#S#U#w#W#y#Y"
+#else
+#define OS_DATEOPT	"aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%" \
+			"||" "EcECExEXEyEY" "OdOeOHOIOmOMOSOuOUOVOwOWOy"
+#endif
+
+/* Check a strftime conversion specifier like Lua 5.5. */
+static const char *os_checkopt(lua_State *L, const char *conv)
+{
+  const char *option = OS_DATEOPT;
+  size_t convlen = strlen(conv);
+  unsigned int oplen = 1;
+  for (; *option != '\0' && oplen <= convlen; option += oplen) {
+    if (*option == '|')
+      oplen++;
+    else if (memcmp(conv, option, oplen) == 0)
+      return conv + oplen;
+  }
+  lj_err_argv(L, 1, LJ_ERR_OSDATEC, conv);
+  return conv;  /* unreachable */
+}
+#else
 static int getfield(lua_State *L, const char *key, int d)
 {
   int res;
@@ -167,6 +218,7 @@ static int getfield(lua_State *L, const char *key, int d)
   lua_pop(L, 1);
   return res;
 }
+#endif
 
 LJLIB_CF(os_date)
 {
@@ -208,6 +260,10 @@ LJLIB_CF(os_date)
     SBuf *sb = &G(L)->tmpbuf;
     MSize sz = 0, retry = 4;
     const char *q;
+#if LJ_55
+    for (q = s; *q; q++)
+      if (*q == '%') q = os_checkopt(L, q+1) - 1;
+#endif
     for (q = s; *q; q++)
       sz += (*q == '%') ? 30 : 1;  /* Overflow doesn't matter. */
     setsbufL(sb, L);
@@ -237,12 +293,21 @@ LJLIB_CF(os_time)
     struct tm ts;
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_settop(L, 1);  /* make sure table is at the top */
+#if LJ_55
+    ts.tm_year = getfield(L, "year", -1, 1900);
+    ts.tm_mon = getfield(L, "month", -1, 1);
+    ts.tm_mday = getfield(L, "day", -1, 0);
+    ts.tm_hour = getfield(L, "hour", 12, 0);
+    ts.tm_min = getfield(L, "min", 0, 0);
+    ts.tm_sec = getfield(L, "sec", 0, 0);
+#else
     ts.tm_sec = getfield(L, "sec", 0);
     ts.tm_min = getfield(L, "min", 0);
     ts.tm_hour = getfield(L, "hour", 12);
     ts.tm_mday = getfield(L, "day", -1);
     ts.tm_mon = (int)((unsigned int)getfield(L, "month", -1) - 1u);
     ts.tm_year = (int)((unsigned int)getfield(L, "year", -1) - 1900u);
+#endif
     ts.tm_isdst = getboolfield(L, "isdst");
     t = mktime(&ts);
   }
