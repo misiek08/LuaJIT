@@ -29,6 +29,9 @@
 #if LJ_HASFFI
 #include "lj_ctype.h"
 #include "lj_cconv.h"
+#if LJ_55
+#include "lj_carith.h"
+#endif
 #endif
 #include "lj_bc.h"
 #include "lj_ff.h"
@@ -284,7 +287,11 @@ LJLIB_CF(rawequal)		LJLIB_REC(.)
 {
   cTValue *o1 = lj_lib_checkany(L, 1);
   cTValue *o2 = lj_lib_checkany(L, 2);
+#if LJ_55 && LJ_HASFFI
+  setboolV(L->top-1, lj_carith_rawequal(o1, o2));  /* Lua 5.3+ integers. */
+#else
   setboolV(L->top-1, lj_obj_equal(o1, o2));
+#endif
   return 1;
 }
 

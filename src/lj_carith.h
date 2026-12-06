@@ -13,6 +13,7 @@
 LJ_FUNC int lj_carith_op(lua_State *L, MMS mm);
 #if LJ_55
 LJ_FUNC int lj_carith_cmpi64n(int64_t i, lua_Number n);
+LJ_FUNC int lj_carith_rawequal(cTValue *o1, cTValue *o2);
 #endif
 
 #if LJ_32

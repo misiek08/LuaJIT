@@ -358,7 +358,17 @@ static void LJ_FASTCALL recff_rawequal(jit_State *J, RecordFFData *rd)
   TRef tra = J->base[0];
   TRef trb = J->base[1];
   if (tra && trb) {
-    int diff = lj_record_objcmp(J, tra, trb, &rd->argv[0], &rd->argv[1]);
+    int diff;
+#if LJ_55 && LJ_HASFFI
+    if (tref_iscdata(tra) || tref_iscdata(trb)) {  /* Lua 5.3+ integers. */
+      TRef tr = lj_crecord_rawequal(J, J->base, rd->argv);
+      if (tr) {
+	J->base[0] = tr;
+	return;
+      }
+    }
+#endif
+    diff = lj_record_objcmp(J, tra, trb, &rd->argv[0], &rd->argv[1]);
     J->base[0] = diff ? TREF_FALSE : TREF_TRUE;
   }  /* else: Interpreter will throw. */
 }
