@@ -473,10 +473,18 @@ coroutine on errors.</li>
 incremental.</li>
 </ul>
 <p>
-A <tt>__close</tt> metamethod may yield, except while an error is
-propagated. <tt>coroutine.close()</tt> may close the running coroutine
-(Lua&nbsp;5.5), except when called across a C call boundary, e.g. from
-a <tt>table.sort()</tt> comparison function.
+A <tt>__close</tt> metamethod may yield. This includes the closing of
+variables for an error caught by <tt>pcall()</tt> or <tt>xpcall()</tt>,
+even if there are C calls between the error and the <tt>pcall()</tt>.
+Like Lua&nbsp;5.4, the message handler of <tt>xpcall()</tt> is applied
+to errors thrown by <tt>__close</tt> and such an error replaces the
+error passed to the remaining <tt>__close</tt> metamethods. The
+metamethods cannot yield when the error is caught by a C function
+(<tt>lua_pcall()</tt>) or when called by <tt>coroutine.close()</tt>.
+<tt>coroutine.close()</tt> may close the running coroutine
+(Lua&nbsp;5.5), also from inside a C call, e.g. a <tt>table.sort()</tt>
+comparison function. This unwinds to the <tt>coroutine.resume()</tt>,
+skipping all <tt>pcall()</tt> calls in between.
 </p>
 <p>
 Limitations: the variables are not closed for errors thrown inside
