@@ -327,6 +327,8 @@ enabled:
 <tt>%s</tt> checks <tt>__tostring</tt>.
 <tt>%a</tt> and <tt>"%A</tt> added.</li>
 <li>String matching pattern <tt>%g</tt> added.</li>
+<li>String matching patterns may contain embedded zeros (<tt>"\0"</tt>).
+<tt>%z</tt> is still accepted.</li>
 <li><tt>io.read("*L")</tt>.</li>
 <li><tt>io.lines()</tt> and <tt>file:lines()</tt> process
 <tt>io.read()</tt> options.</li>
@@ -518,6 +520,12 @@ integer representation.</li>
 <li>A <tt>nil</tt> error object is replaced with
 <tt>"&lt;no error object&gt;"</tt>.</li>
 <li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>
+<li><tt>string.gmatch(s, pattern [,init])</tt>. <tt>string.gsub()</tt>
+and <tt>string.gmatch()</tt> skip an empty match right after the
+previous match, e.g. <tt>("abc"):gsub("%w*", "-")</tt> is <tt>"-"</tt>.
+An invalid <tt>%</tt> escape in the replacement string of
+<tt>string.gsub()</tt> throws an error. Pattern error messages match
+Lua&nbsp;5.5.</li>
 </ul>
 
 <h2 id="lj30_bp_syntax">Backported Syntax Extensions from LuaJIT 3.0</h2>
