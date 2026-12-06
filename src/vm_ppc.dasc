@@ -1200,7 +1200,6 @@ static void build_subroutines(BuildCtx *ctx)
   |   srwi CARG3, RD, 3
   |  stw PC, SAVE_PC
   |  bl extern lj_meta_istype  // (lua_State *L, BCReg ra, BCReg tp)
-  |  addi PC, PC, 4			// Continue with next instruction.
   |  b ->cont_nop
   |
   |//-- Arithmetic metamethods ---------------------------------------------

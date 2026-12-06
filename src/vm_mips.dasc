@@ -936,7 +936,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  call_intern lj_meta_istype  // (lua_State *L, BCReg ra, BCReg tp)
   |.  move CARG1, L
   |  b ->cont_nop
-  |.  addiu PC, PC, 4			// Continue with next instruction.
+  |.  nop
   |
   |//-- Arithmetic metamethods ---------------------------------------------
   |
