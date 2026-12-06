@@ -607,6 +607,19 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
 void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 {
   L->top = curr_topL(L);
+  if (tp == ~LJ_TUPVAL+1) {  /* ISTYPE upval: load function environment. */
+    settabV(L, L->base + ra, tabref(curr_func(L)->c.env));
+    return;
+  }
+  if (tp == ~LJ_TTRACE+1) {  /* ISTYPE trace: set function environment. */
+    TValue *o = L->base + ra;
+    GCfunc *fn = curr_func(L);
+    if (!tvistab(o))
+      lj_err_msgv(L, LJ_ERR_XENV, lj_typename(o));
+    setgcref(fn->c.env, obj2gco(tabV(o)));
+    lj_gc_objbarrier(L, fn, tabV(o));
+    return;
+  }
   if (tp == ~LJ_TPROTO+1) {  /* ISTYPE proto: create named vararg table. */
     TValue *frame = L->base-1, *o;
     GCproto *pt = funcproto(curr_func(L));

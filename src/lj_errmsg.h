@@ -176,6 +176,7 @@ ERRDEF(XTBCMULT,	"multiple to-be-closed variables in local list")
 ERRDEF(XGTBC,	"global variables cannot be to-be-closed")
 ERRDEF(XGUNDECL,	"variable " LUA_QS " not declared")
 ERRDEF(XGDEF,	"global " LUA_QS " already defined")
+ERRDEF(XENV,	"cannot assign a %s value to _ENV")
 ERRDEF(XLINEDIR,	"malformed line number directive")
 
 /* Bytecode reader errors. */

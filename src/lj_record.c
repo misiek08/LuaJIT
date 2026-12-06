@@ -2488,6 +2488,10 @@ void lj_record_ins(jit_State *J)
       lj_trace_err(J, LJ_TRERR_NYITBC);  /* To-be-closed variable. */
     else if (rc == ~LJ_TPROTO+1)
       lj_trace_err(J, LJ_TRERR_NYIVARG);  /* Named vararg table. */
+    else if (rc == ~LJ_TUPVAL+1)  /* Load function environment. */
+      ra = emitir(IRT(IR_FLOAD, IRT_TAB), getcurrf(J), IRFL_FUNC_ENV);
+    else if (rc == ~LJ_TTRACE+1)
+      lj_trace_err(J, LJ_TRERR_NYIENV);  /* Set function environment. */
     /* else: type specialization suffices. */
     J->base[bc_a(ins)] = ra;
     break;

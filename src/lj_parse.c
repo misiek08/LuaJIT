@@ -46,6 +46,7 @@ typedef enum {
   VLOCAL,	/* info = local register, aux = vstack index */
   VUPVAL,	/* info = upvalue index, aux = vstack index */
   VGLOBAL,	/* sval = string value */
+  VENV,		/* Implicit _ENV: environment of the current function. */
   VINDEXED,	/* info = table register, aux = index reg/byte/string const */
   VJMP,		/* info = instruction PC */
   VRELOCABLE,	/* info = instruction PC */
@@ -483,6 +484,9 @@ static void expr_discharge(FuncState *fs, ExpDesc *e)
     ins = BCINS_AD(BC_UGET, 0, e->u.s.info);
   } else if (e->k == VGLOBAL) {
     ins = BCINS_AD(BC_GGET, 0, const_str(fs, e));
+  } else if (e->k == VENV) {  /* Load function environment. */
+    ins = BCINS_AD(BC_ISTYPE, 0, ~LJ_TUPVAL+1);  /* See lj_meta_istype(). */
+    fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
   } else if (e->k == VINDEXED) {
     BCReg rc = e->u.s.aux;
     if ((int32_t)rc < 0) {
@@ -679,6 +683,10 @@ static void bcemit_store(FuncState *fs, ExpDesc *var, ExpDesc *e)
   } else if (var->k == VGLOBAL) {
     BCReg ra = expr_toanyreg(fs, e);
     ins = BCINS_AD(BC_GSET, ra, const_str(fs, var));
+  } else if (var->k == VENV) {  /* Set function environment. */
+    BCReg ra = expr_toanyreg(fs, e);
+    ins = BCINS_AD(BC_ISTYPE, ra, ~LJ_TTRACE+1);  /* See lj_meta_istype(). */
+    fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
   } else {
     BCReg ra, rc;
     lj_assertFS(var->k == VINDEXED, "bad expr type %d", var->k);
@@ -1311,8 +1319,9 @@ static void var_remove(LexState *ls, BCReg tolevel)
   }
 }
 
-/* Forward declaration. */
+/* Forward declarations. */
 static void fscope_uvmark(FuncState *fs, BCReg level);
+static void expr_index(FuncState *fs, ExpDesc *t, ExpDesc *e);
 
 /* Find the global declaration in effect for a name. See Lua 5.5 searchvar().
 ** vidx is the innermost local variable with that name or VINDEX_NONE.
@@ -1406,8 +1415,19 @@ static MSize var_lookup(LexState *ls, ExpDesc *e, GCstr *name)
     vidx = v->prev;
   }
 global:
-  expr_init(e, VGLOBAL, 0);
-  e->u.sval = name;
+  if (name == ls->envname) {  /* Implicit _ENV. */
+    expr_init(e, VENV, 0);
+  } else if (var_findlocal(ls, ls->envname) != VINDEX_NONE) {
+    ExpDesc key;  /* Lua 5.2+: name -> _ENV.name for an explicit _ENV. */
+    var_lookup(ls, e, ls->envname);
+    expr_toanyreg(ls->fs, e);
+    expr_init(&key, VKSTR, 0);
+    key.u.sval = name;
+    expr_index(ls->fs, e, &key);
+  } else {
+    expr_init(e, VGLOBAL, 0);
+    e->u.sval = name;
+  }
   return VINDEX_NONE;
 }
 
@@ -2884,13 +2904,14 @@ static void var_addglobal(LexState *ls, MSize vidx)
   }
 }
 
-/* Store to a declared global with a check that it's undefined. */
+/* Store to a declared global with a check that it's undefined.
+** The value register is not freed.
+*/
 static void global_store(FuncState *fs, GCstr *name, ExpDesc *e)
 {
   ExpDesc v;
-  BCReg reg;
-  expr_toanyreg(fs, e);  /* Must be evaluated before the check. */
-  reg = fs->freereg;
+  BCReg ra = expr_toanyreg(fs, e);  /* Must be evaluated before the check. */
+  BCReg reg = fs->freereg;
   bcreg_reserve(fs, 1);
   expr_init(&v, VGLOBAL, 0);
   v.u.sval = name;
@@ -2898,9 +2919,9 @@ static void global_store(FuncState *fs, GCstr *name, ExpDesc *e)
   bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);  /* See lj_meta_istype(). */
   fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
   bcreg_free(fs, reg);
-  expr_init(&v, VGLOBAL, 0);
+  expr_init(&v, VKSTR, 0);
   v.u.sval = name;
-  bcemit_store(fs, &v, e);
+  bcemit_AD(fs, BC_GSET, ra, const_str(fs, &v));
 }
 
 /* Parse 'global' statement (Lua 5.5). */
@@ -2914,6 +2935,7 @@ static void parse_global(LexState *ls, BCLine line)
     var_addglobal(ls, var_newglobal(ls, name, 0));  /* In scope for body. */
     parse_body(ls, &b, 0, line);
     global_store(fs, name, &b);
+    expr_free(fs, &b);
     fs->bcbase[fs->pc - 1].line = line;  /* Set line for the store. */
   } else {
     uint8_t defattr = parse_attrib(ls, 0);
@@ -3465,6 +3487,7 @@ GCproto *lj_parse(LexState *ls)
   ls->ghead = VINDEX_NONE;
   memset(ls->vhash, 0xff, sizeof(ls->vhash));
   fs_init(ls, &fs);
+  ls->envname = lj_parse_keepstr(ls, "_ENV", 4);  /* Anchored in main kt. */
   fs.maxline = fs.minline = 0;
   fs.numparams = 0;
   fs.bcbase = NULL;
