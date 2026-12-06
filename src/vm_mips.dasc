@@ -2814,6 +2814,7 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |// Soft-float comparison. Equivalent to c.ole.d a, b or c.ole.d b, a.
   |// Input: SFARG*, TMP3. Output: CRET1. Temporaries: AT, TMP0, TMP1.
+  |// LUA55COMPAT: CRET1 = 0 for equal args and CRET2 for NaN.
   |->vm_sfcmpolex:
   |.if not FPU
   |  sll AT, SFARG1HI, 1
@@ -2848,10 +2849,18 @@ static void build_subroutines(BuildCtx *ctx)
   |.  nop
   |8:
   |  jr ra
+#if LJ_55
+  |.  li CRET1, 0			// Equal.
+#else
   |.  li CRET1, 1
+#endif
   |9:
   |  jr ra
+#if LJ_55
+  |.  move CRET1, CRET2		// Caller's choice for NaN.
+#else
   |.  li CRET1, 0
+#endif
   |.endif
   |
   |.macro sfmin_max, name, fpcall
@@ -5277,8 +5286,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  and AT, AT, TMP0
       |  beqz AT, ->vmeta_for
       |.  slt TMP3, SFRETHI, r0
+#if LJ_55
+      /* Lua 5.5 enters the loop for a NaN index or limit (unordered). */
+      |  c.ule.d 0, f0, f2
+      |  c.ule.d 1, f2, f0
+#else
       |  c.ole.d 0, f0, f2
       |  c.ole.d 1, f2, f0
+#endif
       |  li CRET1, 1
       |  movt CRET1, r0, 0
       |  movt AT, r0, 1
@@ -5314,10 +5329,17 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  sltiu AT, SFRETHI, LJ_TISNUM
       |  and TMP0, TMP0, TMP1
       |  and AT, AT, TMP0
+#if LJ_55
+      |  beqz AT, ->vmeta_for
+      |.  move TMP3, SFRETHI
+      |  bal ->vm_sfcmpolex
+      |.  li CRET2, 0			// NaN: enter the loop.
+#else
       |  beqz AT, ->vmeta_for
       |.  nop
       |  bal ->vm_sfcmpolex
       |.  move TMP3, SFRETHI
+#endif
       |  b <1
       |.  nop
     } else {
@@ -5329,8 +5351,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |   lw SFARG2LO, FORL_STOP*8+LO(RA)
       |  move SFARG1HI, SFRETHI
       |   move SFARG1LO, SFRETLO
+#if LJ_55
+      |  lw TMP3, FORL_STEP*8+HI(RA)
+      |  bal ->vm_sfcmpolex
+      |.  li CRET2, 1			// NaN: leave the loop.
+#else
       |  bal ->vm_sfcmpolex
       |.  lw TMP3, FORL_STEP*8+HI(RA)
+#endif
       if ( op == BC_JFORL ) {
 	|   lhu RD, -4+OFS_RD(PC)
 	|  lw TMP2, ARG5

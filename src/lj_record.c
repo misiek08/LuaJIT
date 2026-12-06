@@ -398,6 +398,19 @@ static TRef fori_conv(jit_State *J, TRef tr, IRType t)
   return tr;
 }
 
+#if LJ_55
+/* Lua 5.5 keeps a -0 start value of a float loop. Guard against it before
+** narrowing a non-constant start value: 1/-0 is the only -inf for integers.
+*/
+static void fori_nomzero(jit_State *J, TRef tr)
+{
+  if (tref_isnum(tr) && !tref_isk(tr)) {
+    TRef inv = emitir(IRTN(IR_DIV), lj_ir_knum_one(J), tr);
+    emitir(IRTG(IR_NE, IRT_NUM), inv, lj_ir_knum(J, -HUGE_VAL));
+  }
+}
+#endif
+
 /* Peek before FORI to find a const initializer. Otherwise load from slot. */
 static TRef fori_arg(jit_State *J, const BCIns *fori, BCReg slot,
 		     IRType t, int mode)
@@ -508,6 +521,14 @@ static void rec_for_loop(jit_State *J, const BCIns *fori, ScEvEntry *scev,
     J->base[ra+FORL_STOP] = stop;
     J->base[ra+FORL_STEP] = step;
   }
+#if LJ_55
+  if (!idx && init && t == IRT_INT && !scev->start &&
+      !tvisint(&tv[FORL_IDX])) {
+    idx = fori_load(J, ra+FORL_IDX, IRT_NUM, IRSLOAD_INHERIT + tc);
+    fori_nomzero(J, idx);
+    idx = fori_conv(J, idx, IRT_INT);
+  }
+#endif
   if (!idx)
     idx = fori_load(J, ra+FORL_IDX, t,
 		    IRSLOAD_INHERIT + tc + (J->scev.start << 16));
@@ -564,6 +585,9 @@ static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
       lj_assertJ(tref_isnumber_str(tr[i]), "bad FORI argument type");
       if (tref_isstr(tr[i]))
 	tr[i] = emitir(IRTG(IR_STRTO, IRT_NUM), tr[i], 0);
+#if LJ_55
+      if (i == FORL_IDX && t == IRT_INT) fori_nomzero(J, tr[i]);
+#endif
       tr[i] = fori_conv(J, tr[i], t);
     }
     tr[FORL_EXT] = tr[FORL_IDX];
@@ -573,6 +597,13 @@ static LoopEvent rec_for(jit_State *J, const BCIns *fori, int isforl)
   }
 
   ev = rec_for_iter(&op, tv, isforl);
+#if LJ_55
+  /* Lua 5.5 enters a float loop for a NaN index or limit, but doesn't
+  ** continue it. A failing guard assumes the opposite loop event.
+  */
+  if (t == IRT_NUM && (ev == LOOPEV_LEAVE) == isforl)
+    op = (IROp)(op ^ (IR_ULT ^ IR_LT));  /* Unordered comparison. */
+#endif
   if (ev == LOOPEV_LEAVE) {
     J->maxslot = ra+FORL_EXT+1;
     J->pc = fori+1;
@@ -2624,6 +2655,10 @@ void lj_record_ins(jit_State *J)
       lj_trace_err(J, LJ_TRERR_NYIENV);  /* Set function environment. */
     else if (rc == ~LJ_TTHREAD+1)
       lj_trace_err(J, LJ_TRERR_GFAIL);  /* Zero or NaN for loop step. */
+#if LJ_55
+    else if (rc == ~LJ_TTAB+1)
+      lj_trace_err(J, LJ_TRERR_GFAIL);  /* NaN for loop limit. */
+#endif
     /* else: type specialization suffices. */
     J->base[bc_a(ins)] = ra;
     break;

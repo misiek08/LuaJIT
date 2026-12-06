@@ -686,6 +686,29 @@ static int meta_varargs(lua_State *L)
   return n;
 }
 
+#if LJ_55
+/* Is a for loop value a Lua 5.5 integer? Integral numbers beyond 2^53 and
+** -0 are most likely floats, integers beyond 2^53 are int64_t cdata.
+*/
+static int meta_forint55(lua_State *L, cTValue *o)
+{
+  if (tvisint(o)) {
+    return 1;
+  } else if (tvisnum(o)) {
+    lua_Number n = numV(o);
+    return n >= -9007199254740992.0 && n <= 9007199254740992.0 &&
+	   n == lj_vm_floor(n) && !tvismzero(o);
+#if LJ_HASFFI
+  } else if (tviscdata(o)) {
+    int64_t v;
+    return lj_lib_cdataint(L, o, &v) != 0;
+#endif
+  }
+  UNUSED(L);
+  return 0;
+}
+#endif
+
 void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 {
   L->top = curr_topL(L);
@@ -727,6 +750,23 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
       setnumV(o+FORL_STEP, -HUGE_VAL);  /* Run once: next index < limit. */
     else
       setnanV(o+FORL_STEP);  /* Negative NaN: skip or NaN index. */
+    return;
+  }
+#endif
+#if LJ_55
+  if (tp == ~LJ_TTAB+1) {  /* ISTYPE table: NaN for loop limit. */
+    TValue *o = L->base + ra - FORL_STOP;  /* Numeric for loop slots. */
+    TValue tmp[3];
+    copyTV(L, &tmp[0], o); copyTV(L, &tmp[1], o+1); copyTV(L, &tmp[2], o+2);
+    lj_meta_for(L, tmp);  /* Check and coerce copies, like BC_FORI. */
+    /* Lua 5.5 clips a NaN limit of an integer loop to the minimum integer:
+    ** it doesn't run for a positive step and practically never ends for a
+    ** negative step. A float loop runs once, because the VMs enter the
+    ** loop for a NaN limit, but leave it for a NaN index.
+    */
+    if (meta_forint55(L, o+FORL_IDX) && meta_forint55(L, o+FORL_STEP))
+      setnumV(o+FORL_STOP, numberVnum(&tmp[2]) > 0 ? -HUGE_VAL :
+			   -9223372036854775808.0);
     return;
   }
 #endif
@@ -842,7 +882,9 @@ void LJ_FASTCALL lj_meta_for(lua_State *L, TValue *o)
 	k[i] = intV(o+i); nint++;
       } else {
 	int64_t i64;
-	if (lj_num2int_check(numV(o+i), i64, k[i])) nint++;
+	if (lj_num2int_check(numV(o+i), i64, k[i]) &&
+	    !(LJ_55 && tvismzero(o+i)))  /* Keep -0 index like Lua 5.5. */
+	  nint++;
       }
     }
     if (nint == 3) {  /* Narrow to integers. */

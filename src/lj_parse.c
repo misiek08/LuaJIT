@@ -3276,6 +3276,9 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
   FuncScope bl;
   BCPos loop, loopend;
   MSize vidx;
+#if LJ_55
+  int limk;
+#endif
   /* Hidden control variables. */
   var_new_fixed(ls, FORL_IDX, VARNAME_FOR_IDX);
   var_new_fixed(ls, FORL_STOP, VARNAME_FOR_STOP);
@@ -3286,7 +3289,16 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
   lex_check(ls, '=');
   expr_next(ls);
   lex_check(ls, ',');
+#if LJ_55
+  {
+    ExpDesc e;
+    expr(ls, &e, 0);
+    limk = expr_isnumk_nojump(&e);  /* Constant limits are never NaN. */
+    expr_tonextreg(fs, &e);
+  }
+#else
   expr_next(ls);
+#endif
   if (lex_opt(ls, ',')) {
 #if LJ_55
     ExpDesc e;
@@ -3320,6 +3332,19 @@ static void parse_for_num(LexState *ls, GCstr *varname, BCLine line)
     bcemit_AD(fs, BC_KSHORT, fs->freereg, 1);  /* Default step is 1. */
     bcreg_reserve(fs, 1);
   }
+#if LJ_55
+  if (!limk) {
+    /* Check for a NaN limit, see lj_meta_istype():
+    **   ISEQV limit limit; JMP =>1; ISTYPE limit table
+    ** 1:
+    */
+    BCPos j;
+    bcemit_INS(fs, BCINS_AD(BC_ISEQV, base+FORL_STOP, base+FORL_STOP));
+    j = bcemit_jmp(fs);
+    bcemit_AD(fs, BC_ISTYPE, base+FORL_STOP, ~LJ_TTAB+1);
+    jmp_tohere(fs, j);
+  }
+#endif
   var_add(ls, 3);  /* Hidden control variables. */
   lex_check(ls, TK_do);
   loop = bcemit_AJ(fs, BC_FORI, base, NO_JMP);

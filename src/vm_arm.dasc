@@ -4656,7 +4656,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  vcmplt.f64 d1, d0
     |  vmrs
     |.else
-    |  bl extern __aeabi_cdcmple
+#if LJ_55
+    if (!vk) {  /* Lua 5.5 enters the loop for a NaN index or limit. */
+      |  bl extern __aeabi_cdrcmple
+    } else
+#endif
+    {
+      |  bl extern __aeabi_cdcmple
+    }
     |.endif
     if (vk) {
       |.if FPU
@@ -4664,13 +4671,34 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  vstr d0, FOR_EXT
       |.endif
     }
+#if LJ_55
+    /* Unordered: hard-float gt/le are false/true, soft-float C=1 (hs). */
+    if (op == BC_FORI) {
+      |.if FPU
+      |  subgt PC, RC, #0x20000
+      |.else
+      |  sublo PC, RC, #0x20000
+      |.endif
+    } else if (op == BC_JFORI) {
+      |  sub PC, RC, #0x20000
+      |.if FPU
+      |  ldrhle RC, [PC, #-2]
+      |  ble =>BC_JLOOP
+      |.else
+      |  ldrhhs RC, [PC, #-2]
+      |  bhs =>BC_JLOOP
+      |.endif
+    } else
+#else
     if (op == BC_FORI) {
       |  subhi PC, RC, #0x20000
     } else if (op == BC_JFORI) {
       |  sub PC, RC, #0x20000
       |  ldrhls RC, [PC, #-2]
       |  bls =>BC_JLOOP
-    } else if (op == BC_IFORL) {
+    } else
+#endif
+    if (op == BC_IFORL) {
       |  subls PC, RC, #0x20000
     } else {
       |  bls =>BC_JLOOP

@@ -5978,9 +5978,35 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     }
     |.if FPU
     |  fcmpu cr0, f1, f2
+#if LJ_55
+    if (vk) {  /* Lua 5.5 leaves the loop for a NaN index or limit. */
+      |  cror 4*cr0+gt, 4*cr0+gt, 4*cr0+so
+      |  cror 4*cr0+lt, 4*cr0+lt, 4*cr0+so
+    }
+#endif
     |.else
     |  mr SAVE1, RD
+#if LJ_55
+    /* NaN: __gedf2 < 0, __ledf2 > 0. Lua 5.5 enters the loop for a NaN
+    ** index or limit, but doesn't continue it.
+    */
+    |  blt cr6, >8
+    if (vk) {
+      |  blex __ledf2
+    } else {
+      |  blex __gedf2
+    }
+    |  b >9
+    |8:
+    if (vk) {
+      |  blex __gedf2
+    } else {
+      |  blex __ledf2
+    }
+    |9:
+#else
     |  blex __ledf2
+#endif
     |  cmpwi CRET1, 0
     |  mr RD, SAVE1
     |.endif

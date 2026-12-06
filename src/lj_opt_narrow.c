@@ -595,6 +595,7 @@ IRType lj_opt_narrow_forl(jit_State *J, cTValue *tv)
 	     "expected number types");
   /* Narrow only if the runtime values of start/stop/step are all integers. */
   if (narrow_forl(J, &tv[FORL_IDX]) &&
+      !(LJ_55 && tvismzero(&tv[FORL_IDX])) &&  /* Lua 5.5 keeps -0. */
       narrow_forl(J, &tv[FORL_STOP]) &&
       narrow_forl(J, &tv[FORL_STEP])) {
     /* And if the loop index can't possibly overflow. */

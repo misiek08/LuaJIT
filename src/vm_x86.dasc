@@ -5587,6 +5587,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |1:
     |  movsd qword FOR_EXT, xmm0
     if (op == BC_FORI) {
+#if LJ_55
+      /* Lua 5.5 enters the loop for a NaN index or limit (unordered). */
+      |.if DUALNUM
+      |  jp <7
+      |.else
+      |  jp >2
+      |.endif
+#endif
       |.if DUALNUM
       |  jnb <7
       |.else
@@ -5596,6 +5604,9 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     } else if (op == BC_JFORI) {
       |  branchPC RD
       |  movzx RD, PC_RD
+#if LJ_55
+      |  jp =>BC_JLOOP
+#endif
       |  jnb =>BC_JLOOP
     } else if (op == BC_IFORL) {
       |.if DUALNUM

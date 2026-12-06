@@ -2918,6 +2918,7 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |// Soft-float comparison. Equivalent to c.ole.d a, b or c.ole.d b, a.
   |// Input: CARG1, CARG2, TMP3. Output: CRET1. Temporaries: AT, TMP0, TMP1.
+  |// LUA55COMPAT: CRET1 = 0 for equal args and CRET2 for NaN.
   |->vm_sfcmpolex:
   |.if not FPU
   |  dsll AT, CARG1, 1
@@ -2941,10 +2942,18 @@ static void build_subroutines(BuildCtx *ctx)
   |.  slt CRET1, CARG1, CARG2
   |8:
   |  jr ra
+#if LJ_55
+  |.  li CRET1, 0			// Equal.
+#else
   |.  li CRET1, 1
+#endif
   |9:
   |  jr ra
+#if LJ_55
+  |.  move CRET1, CRET2		// Caller's choice for NaN.
+#else
   |.  li CRET1, 0
+#endif
   |.endif
   |
   |.macro sfmin_max, name, fpcall
@@ -5488,8 +5497,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  b <1
       |.  dmfc1 CRET1, FTMP2
       |.else
+#if LJ_55
+      /* Lua 5.5 enters the loop for a NaN index or limit (unordered). */
+      |  c.ule.d 0, f0, f2
+      |  c.ule.d 1, f2, f0
+#else
       |  c.ole.d 0, f0, f2
       |  c.ole.d 1, f2, f0
+#endif
       |  li CRET1, 1
       |  movt CRET1, r0, 0
       |  movt AT, r0, 1
@@ -5505,8 +5520,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |.if MIPSR6
       |   slt TMP3, TMP3, r0
       |   dmtc1 TMP3, FTMP2
+#if LJ_55
+      /* Lua 5.5 leaves the loop for a NaN index or limit (unordered). */
+      |  cmp.ult.d FTMP0, f0, f2
+      |  cmp.ult.d FTMP1, f2, f0
+#else
       |  cmp.lt.d FTMP0, f0, f2
       |  cmp.lt.d FTMP1, f2, f0
+#endif
       |  sel.d FTMP2, FTMP1, FTMP0
       |  dmfc1 CRET1, FTMP2
       if (op == BC_IFORL) {
@@ -5539,10 +5560,17 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  sltiu AT, CRET2, LJ_TISNUM
       |  and TMP0, TMP0, TMP1
       |  and AT, AT, TMP0
+#if LJ_55
+      |  beqz AT, ->vmeta_for
+      |.  lw TMP3, FORL_STEP*8+HI(RA)
+      |  bal ->vm_sfcmpolex
+      |.  li CRET2, 0			// NaN: enter the loop.
+#else
       |  beqz AT, ->vmeta_for
       |.  nop
       |  bal ->vm_sfcmpolex
       |.  lw TMP3, FORL_STEP*8+HI(RA)
+#endif
       |  b <1
       |.  nop
     } else {
@@ -5555,8 +5583,14 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
 	|  lhu RD, -4+OFS_RD(PC)
 	|  decode_RD8b RD
       }
+#if LJ_55
+      |  lw TMP3, FORL_STEP*8+HI(RA)
+      |  bal ->vm_sfcmpolex
+      |.  li CRET2, 1			// NaN: leave the loop.
+#else
       |  bal ->vm_sfcmpolex
       |.  lw TMP3, FORL_STEP*8+HI(RA)
+#endif
       |  b <1
       |.  lw TMP2, TMPD
     }
