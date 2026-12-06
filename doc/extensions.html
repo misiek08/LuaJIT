@@ -532,7 +532,9 @@ semantics.</li>
 <tt>math.floor()</tt>, <tt>math.ceil()</tt> and <tt>math.fmod()</tt>
 handle integer cdata exactly. Other library functions and the Lua/C API
 accept integer cdata as numbers. Arguments for 32&nbsp;bit integers are
-saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.</li>
+saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.
+<tt>tonumber()</tt> returns <tt>int64_t</tt> cdata beyond
+&plusmn;2<sup>53</sup> unchanged.</li>
 <li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
 <li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
 <li>A <tt>nil</tt> error object is replaced with

@@ -2118,6 +2118,23 @@ void LJ_FASTCALL lj_crecord_tonumber(jit_State *J, RecordFFData *rd)
 {
   CTState *cts = ctype_ctsG(J2G(J));
   CType *d, *ct = lj_ctype_rawref(cts, cdataV(&rd->argv[0])->ctypeid);
+#if LJ_55
+  if (cdataV(&rd->argv[0])->ctypeid == CTID_INT64) {
+    int64_t i = *(int64_t *)cdataptr(cdataV(&rd->argv[0]));
+    int64_t k = (int64_t)1 << 53;
+    TRef tr = lj_crecord_loadiu64(J, J->base[0], &rd->argv[0]);
+    if (i > k) {  /* Keep inexact integers. */
+      emitir(IRTG(IR_GT, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)k));
+    } else if (i < -k) {
+      emitir(IRTG(IR_LT, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)-k));
+    } else {
+      emitir(IRTG(IR_LE, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)k));
+      emitir(IRTG(IR_GE, IRT_I64), tr, lj_ir_kint64(J, (uint64_t)-k));
+      J->base[0] = emitconv(tr, IRT_NUM, IRT_I64, 0);
+    }
+    return;
+  }
+#endif
   if (ctype_isenum(ct->info)) ct = ctype_child(cts, ct);
   if (ctype_isnum(ct->info) || ctype_iscomplex(ct->info)) {
     if (ctype_isinteger_or_bool(ct->info) && ct->size <= 4 &&
