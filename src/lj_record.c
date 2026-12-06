@@ -2483,6 +2483,8 @@ void lj_record_ins(jit_State *J)
       ra = lj_ir_tonum(J, ra);
     else if (rc == ~LJ_TSTR+1)
       ra = lj_ir_tostr(J, ra);
+    else if (rc == ~LJ_TNIL+1 && !(tref_isnil(ra) || ra == TREF_FALSE))
+      lj_trace_err(J, LJ_TRERR_NYITBC);  /* To-be-closed variable. */
     /* else: type specialization suffices. */
     J->base[bc_a(ins)] = ra;
     break;

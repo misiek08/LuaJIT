@@ -14,6 +14,10 @@
 #include "lj_func.h"
 #include "lj_trace.h"
 #include "lj_vm.h"
+#include "lj_frame.h"
+#include "lj_bc.h"
+#include "lj_meta.h"
+#include "lj_state.h"
 
 /* -- Prototypes ---------------------------------------------------------- */
 
@@ -42,8 +46,9 @@ static GCupval *func_finduv(lua_State *L, TValue *slot)
   GCupval *uv;
   /* Search the sorted list of open upvalues. */
   while (gcref(*pp) != NULL && uvval((p = gco2uv(gcref(*pp)))) >= slot) {
-    lj_assertG(!p->closed && uvval(p) != &p->tv, "closed upvalue in chain");
-    if (uvval(p) == slot) {  /* Found open upvalue pointing to same slot? */
+    lj_assertG(uvistbc(p) || (!p->closed && uvval(p) != &p->tv),
+	       "closed upvalue in chain");
+    if (uvval(p) == slot && !uvistbc(p)) {  /* Found open upvalue for slot? */
       if (isdead(g, obj2gco(p)))  /* Resurrect it, if it's dead. */
 	flipwhite(obj2gco(p));
       return p;
@@ -79,17 +84,26 @@ static GCupval *func_emptyuv(lua_State *L)
   return uv;
 }
 
-/* Close all open upvalues pointing to some stack level or above. */
-void LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level)
+/* Close all open upvalues pointing to some stack level or above.
+** Markers for to-be-closed variables are skipped and left in the list.
+** Returns 1 if any such markers are left at that level or above.
+*/
+static int func_closeuv(lua_State *L, TValue *level)
 {
-  GCupval *uv;
   global_State *g = G(L);
-  while (gcref(L->openupval) != NULL &&
-	 uvval((uv = gco2uv(gcref(L->openupval)))) >= level) {
+  GCRef *pp = &L->openupval;
+  GCupval *uv;
+  int tbc = 0;
+  while (gcref(*pp) != NULL && uvval((uv = gco2uv(gcref(*pp)))) >= level) {
     GCobj *o = obj2gco(uv);
+    if (uvistbc(uv)) {
+      tbc = 1;
+      pp = &uv->nextgc;
+      continue;
+    }
     lj_assertG(!isblack(o), "bad black upvalue");
     lj_assertG(!uv->closed && uvval(uv) != &uv->tv, "closed upvalue in chain");
-    setgcrefr(L->openupval, uv->nextgc);  /* No longer in open list. */
+    setgcrefr(*pp, uv->nextgc);  /* No longer in open list. */
     if (isdead(g, o)) {
       lj_func_freeuv(g, uv);
     } else {
@@ -97,6 +111,195 @@ void LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level)
       lj_gc_closeuv(g, uv);
     }
   }
+  return tbc;
+}
+
+/* Find the highest to-be-closed variable marker at some level or above.
+** Returns a pointer to the link to it or NULL.
+*/
+static GCRef *func_tbcfind(lua_State *L, TValue *level)
+{
+  GCRef *pp = &L->openupval;
+  GCupval *uv;
+  while (gcref(*pp) != NULL && uvval((uv = gco2uv(gcref(*pp)))) >= level) {
+    if (uvistbc(uv)) return pp;
+    pp = &uv->nextgc;
+  }
+  return NULL;
+}
+
+/* Unlink and free a to-be-closed variable marker. Returns the slot. */
+static TValue *func_tbcpop(lua_State *L, GCRef *pp)
+{
+  GCupval *uv = gco2uv(gcref(*pp));
+  TValue *o = uvval(uv);
+  lj_assertL(uvistbc(uv), "bad to-be-closed marker");
+  setgcrefr(*pp, uv->nextgc);
+  lj_mem_freet(G(L), uv);
+  return o;
+}
+
+/* Close upvalues at some level or above and drop to-be-closed variables
+** without calling their __close metamethod.
+*/
+void LJ_FASTCALL lj_func_dropuv(lua_State *L, TValue *level)
+{
+  if (func_closeuv(L, level)) {
+    GCRef *pp;
+    while ((pp = func_tbcfind(L, level)) != NULL)
+      func_tbcpop(L, pp);
+  }
+}
+
+/* Close upvalues and to-be-closed variables. Called by BC_UCLO. */
+void LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level)
+{
+  if (func_closeuv(L, level)) {
+    TValue *top = curr_topL(L);
+    const BCIns *pc = cframe_pc(cframe_raw(L->cframe));
+    if (bc_op(*pc) == BC_RETM) {  /* Keep the results of a pending return. */
+      TValue *mtop = L->base + bc_a(*pc) + bc_d(*pc) +
+		     cframe_multres_n(cframe_raw(L->cframe)) - 1;
+      if (mtop > top) top = mtop;
+    }
+    L->top = top;
+    lj_func_closetbc(L, level, niltv(L));
+  }
+}
+
+/* -- To-be-closed variables ---------------------------------------------- */
+
+/*
+** Pending to-be-closed variables (local x <close> = v) are tracked with
+** marker objects in the sorted list of open upvalues of a thread. This
+** way all bytecode paths which close upvalues (BC_UCLO) handle them, too.
+** The markers are never part of the global list of open upvalues, are never
+** referenced by closures and are fixed for the GC sweep of the thread.
+*/
+
+/* Register a to-be-closed variable. */
+void lj_func_newtbc(lua_State *L, TValue *slot)
+{
+  global_State *g = G(L);
+  GCRef *pp = &L->openupval;
+  GCupval *uv;
+  while (gcref(*pp) != NULL && uvval(gco2uv(gcref(*pp))) > slot)
+    pp = &gco2uv(gcref(*pp))->nextgc;
+  uv = lj_mem_newt(L, sizeof(GCupval), GCupval);
+  uv->marked = (uint8_t)(curwhite(g) | LJ_GC_FIXED);
+  uv->gct = ~LJ_TUPVAL;
+  uv->closed = UV_TBC;
+  uv->immutable = 0;
+  setgcrefnull(uv->prev);
+  setgcrefnull(uv->next);
+  setmref(uv->v, slot);
+  uv->dhash = 0;
+  setgcrefr(uv->nextgc, *pp);
+  setgcref(*pp, obj2gco(uv));
+}
+
+/* Check for pending to-be-closed variables at some level or above. */
+int lj_func_hastbc(lua_State *L, TValue *level)
+{
+  GCobj *o;
+  for (o = gcref(L->openupval); o && uvval(gco2uv(o)) >= level;
+       o = gcref(o->gch.nextgc))
+    if (uvistbc(gco2uv(o))) return 1;
+  return 0;
+}
+
+/* Set up call of __close metamethod for the variable in slot o at L->top. */
+static TValue *func_tbccall(lua_State *L, TValue *o, cTValue *err)
+{
+  TValue *top = L->top;
+  copyTV(L, top, lj_meta_lookup(L, o, MM_close));
+  if (LJ_FR2) setnilV(top+1);
+  top += 1+LJ_FR2;
+  copyTV(L, top, o);
+  copyTV(L, top+1, err);
+  L->top = top+2;
+  return top;
+}
+
+/* Call __close metamethods of pending to-be-closed variables (unprotected).
+** The error object err must be anchored, e.g. on the stack below L->top.
+*/
+void lj_func_closetbc(lua_State *L, TValue *level, cTValue *err)
+{
+  ptrdiff_t lvl = savestack(L, level), oldtop = savestack(L, L->top);
+  ptrdiff_t errofs = (err >= tvref(L->stack) && err < L->top) ?
+		     savestack(L, err) : -1;
+  lj_assertL(errofs >= 0 || tvisnil(err), "unanchored error object");
+  for (;;) {
+    TValue *o;
+    GCRef *pp;
+    lj_state_checkstack(L, 2+LJ_FR2+2);
+    if (!(pp = func_tbcfind(L, restorestack(L, lvl)))) break;
+    o = func_tbcpop(L, pp);
+    lj_vm_call(L, func_tbccall(L, o, errofs >= 0 ? restorestack(L, errofs) :
+						    niltv(L)), 0+1);
+    L->top = restorestack(L, oldtop);
+  }
+}
+
+/* Call __close metamethod of the value in slot o (protected).
+** The error object is at L->top-1 and is replaced by an error in __close.
+** Returns the new error status.
+*/
+int lj_func_tbccall_err(lua_State *L, TValue *o, int status)
+{
+  ptrdiff_t oldtop = savestack(L, L->top), ofs = savestack(L, o);
+  int st;
+  lj_state_checkstack(L, 2+LJ_FR2+2);
+  st = lj_vm_pcall(L, func_tbccall(L, restorestack(L, ofs), L->top-1), 0+1, 0);
+  if (st != LUA_OK) {  /* Error in __close: replace the error object. */
+    TValue *top = restorestack(L, oldtop);
+    copyTV(L, top-1, L->top-1);
+    status = st;
+  }
+  L->top = restorestack(L, oldtop);
+  return status;
+}
+
+/* Call __close metamethods of pending to-be-closed variables (protected).
+** The error object is at L->top-1 and is replaced by errors in __close.
+** Returns the new error status.
+*/
+int lj_func_closetbc_err(lua_State *L, TValue *level, int status)
+{
+  ptrdiff_t lvl = savestack(L, level);
+  for (;;) {
+    GCRef *pp;
+    TValue *o;
+    ptrdiff_t ofs;
+    if (!(pp = func_tbcfind(L, restorestack(L, lvl)))) break;
+    o = func_tbcpop(L, pp);
+    ofs = savestack(L, o);
+    lj_state_checkstack(L, 1);
+    copyTV(L, L->top, L->top-1);  /* Move error object up. */
+    copyTV(L, L->top-1, restorestack(L, ofs));  /* Copy value below it. */
+    L->top++;  /* Stack: ... value err */
+    status = lj_func_tbccall_err(L, L->top-2, status);
+    copyTV(L, L->top-2, L->top-1);
+    L->top--;
+  }
+  return status;
+}
+
+/* Remove all pending to-be-closed variables of a coroutine. The values are
+** pushed onto the stack of L, highest variable first. Returns their number.
+*/
+MSize lj_func_tbcmove(lua_State *L, lua_State *co)
+{
+  MSize n = 0;
+  GCRef *pp;
+  while ((pp = func_tbcfind(co, tvref(co->stack))) != NULL) {
+    TValue *o = func_tbcpop(co, pp);
+    lj_state_checkstack(L, 1);
+    copyTV(L, L->top++, o);
+    n++;
+  }
+  return n;
 }
 
 void LJ_FASTCALL lj_func_freeuv(global_State *g, GCupval *uv)

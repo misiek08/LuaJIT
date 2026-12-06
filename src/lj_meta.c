@@ -24,6 +24,8 @@
 #include "lj_strscan.h"
 #include "lj_strfmt.h"
 #include "lj_lib.h"
+#include "lj_func.h"
+#include "lj_debug.h"
 #if LJ_HASFFI
 #include "lj_ctype.h"
 #include "lj_cdata.h"
@@ -605,6 +607,19 @@ TValue *lj_meta_comp(lua_State *L, cTValue *o1, cTValue *o2, int op)
 void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 {
   L->top = curr_topL(L);
+  if (tp == ~LJ_TNIL+1) {  /* ISTYPE nil is used for to-be-closed variables. */
+    TValue *o = L->base + ra;
+    if (!tvisfalse(o)) {
+      if (tvisnil(lj_meta_lookup(L, o, MM_close))) {
+	const char *name = "?";
+	lj_debug_slotname(funcproto(curr_func(L)),
+			  cframe_pc(cframe_raw(L->cframe)), ra, &name);
+	lj_err_msgv(L, LJ_ERR_XCLOSE, name);
+      }
+      lj_func_newtbc(L, o);
+    }
+    return;
+  }
   ra++; tp--;
   lj_assertL(LJ_DUALNUM || tp != ~LJ_TNUMX, "bad type for ISTYPE");
   if (LJ_DUALNUM && tp == ~LJ_TNUMX) lj_lib_checkint(L, ra);

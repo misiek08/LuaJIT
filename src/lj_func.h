@@ -13,7 +13,19 @@ LJ_FUNC void LJ_FASTCALL lj_func_freeproto(global_State *g, GCproto *pt);
 
 /* Upvalues. */
 LJ_FUNCA void LJ_FASTCALL lj_func_closeuv(lua_State *L, TValue *level);
+LJ_FUNC void LJ_FASTCALL lj_func_dropuv(lua_State *L, TValue *level);
 LJ_FUNC void LJ_FASTCALL lj_func_freeuv(global_State *g, GCupval *uv);
+
+/* To-be-closed variables. Markers in the list of open upvalues. */
+#define UV_TBC		2
+#define uvistbc(uv)	((uv)->closed == UV_TBC)
+
+LJ_FUNC void lj_func_newtbc(lua_State *L, TValue *slot);
+LJ_FUNC int lj_func_hastbc(lua_State *L, TValue *level);
+LJ_FUNC void lj_func_closetbc(lua_State *L, TValue *level, cTValue *err);
+LJ_FUNC int lj_func_closetbc_err(lua_State *L, TValue *level, int status);
+LJ_FUNC int lj_func_tbccall_err(lua_State *L, TValue *o, int status);
+LJ_FUNC MSize lj_func_tbcmove(lua_State *L, lua_State *co);
 
 /* Functions (closures). */
 LJ_FUNC GCfunc *lj_func_newC(lua_State *L, MSize nelems, GCtab *env);

@@ -140,6 +140,8 @@ typedef struct FuncScope {
 #define VSTACK_GOTO		0x02	/* Pending goto. */
 #define VSTACK_LABEL		0x04	/* Label. */
 #define VSTACK_CONST		0x08	/* Constant variable. */
+#define VSTACK_RO		0x10	/* Read-only variable (<const>). */
+#define VSTACK_TBC		0x20	/* To-be-closed variable (<close>). */
 
 /* Per-function state. */
 typedef struct FuncState {
@@ -162,6 +164,7 @@ typedef struct FuncState {
   uint8_t numparams;		/* Number of parameters. */
   uint8_t framesize;		/* Fixed frame size. */
   uint8_t nuv;			/* Number of upvalues */
+  uint8_t hastbc;		/* Has to-be-closed variables. */
   VarIndex varmap[LJ_MAX_LOCVAR];  /* Map from register to variable idx. */
   VarIndex uvmap[LJ_MAX_UPVAL];	/* Map from upvalue to variable idx. */
   VarIndex uvtmp[LJ_MAX_UPVAL];	/* Temporary upvalue map. */
@@ -654,13 +657,13 @@ static void bcemit_store(FuncState *fs, ExpDesc *var, ExpDesc *e)
 {
   BCIns ins;
   if (var->k == VLOCAL) {
-    lj_assertFS(!(fs->ls->vstack[var->u.s.aux].info & VSTACK_CONST), "unchecked const assignment");
+    lj_assertFS(!(fs->ls->vstack[var->u.s.aux].info & (VSTACK_CONST|VSTACK_RO)), "unchecked const assignment");
     fs->ls->vstack[var->u.s.aux].info |= VSTACK_VAR_RW;
     expr_free(fs, e);
     expr_toreg(fs, e, var->u.s.info);
     return;
   } else if (var->k == VUPVAL) {
-    lj_assertFS(!(fs->ls->vstack[var->u.s.aux].info & VSTACK_CONST), "unchecked const assignment");
+    lj_assertFS(!(fs->ls->vstack[var->u.s.aux].info & (VSTACK_CONST|VSTACK_RO)), "unchecked const assignment");
     fs->ls->vstack[var->u.s.aux].info |= VSTACK_VAR_RW;
     expr_toval(fs, e);
     if (e->k <= VKTRUE)
@@ -1369,7 +1372,7 @@ static void var_assign(LexState *ls, ExpDesc *e)
 {
   if (e->k == VLOCAL || e->k == VUPVAL) {
     VarInfo *v = &ls->vstack[e->u.s.aux];
-    if ((v->info & VSTACK_CONST))
+    if ((v->info & (VSTACK_CONST|VSTACK_RO)))
       lj_lex_error(ls, 0, LJ_ERR_XCONSTA, strdata(strref(v->name)));
   }
 }
@@ -1867,6 +1870,7 @@ static void fs_init(LexState *ls, FuncState *fs)
   fs->nuv = 0;
   fs->bl = NULL;
   fs->flags = 0;
+  fs->hastbc = 0;
   fs->framesize = 1;  /* Minimum frame size. */
   fs->kt = lj_tab_new(L, 0, 0);
   /* Anchor table of constants in stack to avoid being collected. */
@@ -2682,6 +2686,46 @@ static void parse_call_assign(LexState *ls)
   if (xpc != NO_JMP) jmp_tohere(fs, xpc);
 }
 
+/* Parse optional variable attribute: '<' Name '>'. */
+static uint8_t parse_attrib(LexState *ls, uint8_t defattr)
+{
+  if (ls->tok == '<') {
+    GCstr *s;
+    lj_lex_next(ls);
+    s = lex_str(ls);
+    lex_check(ls, '>');
+    if (s->len == 5 && !strcmp(strdata(s), "const"))
+      return VSTACK_RO;
+    else if (s->len == 5 && !strcmp(strdata(s), "close"))
+      return VSTACK_RO|VSTACK_TBC;
+    else
+      lj_lex_error(ls, 0, LJ_ERR_XATTRIB, strdata(s));
+  }
+  return defattr;
+}
+
+/* Mark local variable in register as to-be-closed. */
+static void parse_tbc(LexState *ls, BCReg reg)
+{
+  FuncState *fs = ls->fs;
+  /* Check the value and register it. See lj_meta_istype(). */
+  bcemit_AD(fs, BC_ISTYPE, reg, ~LJ_TNIL+1);
+  fs->flags |= PROTO_BITOP;  /* Needs a newer bytecode loader. */
+  fs->hastbc = 1;
+  fscope_uvmark(fs, reg);  /* Close it like an upvalue. */
+}
+
+/* Check for active to-be-closed variables. */
+static int parse_tbcactive(LexState *ls)
+{
+  FuncState *fs = ls->fs;
+  BCReg i;
+  if (!fs->hastbc) return 0;
+  for (i = 0; i < fs->nactvar; i++)
+    if ((var_get(ls, fs, i).info & VSTACK_TBC)) return 1;
+  return 0;
+}
+
 /* Parse 'local' or 'const' statement. */
 static void parse_local(LexState *ls, int vinfo)
 {
@@ -2703,7 +2747,7 @@ static void parse_local(LexState *ls, int vinfo)
     var_get(ls, fs, fs->nactvar - 1).startpc = fs->pc;
   } else {  /* Local variable declaration. */
     ExpDesc e;
-    BCReg nexps, nvars = 0;
+    BCReg nexps, nvars = 0, tbcvar = ~(BCReg)0;
     if (vinfo) {  /* Multiple consts need to be checked against each other. */
       VarIndex vhsave[LJ_VINDEX_HSIZE];
       memcpy(vhsave, ls->vhash, sizeof(vhsave));
@@ -2717,8 +2761,16 @@ static void parse_local(LexState *ls, int vinfo)
       } while (lex_opt(ls, ','));
       memcpy(ls->vhash, vhsave, sizeof(vhsave));  /* Restore hash anchors. */
     } else {
+      uint8_t defattr = parse_attrib(ls, 0);  /* Lua 5.5 prefix attribute. */
       do {  /* Collect LHS. */
-	var_new(ls, nvars++, lex_str(ls));
+	MSize vidx = var_new(ls, nvars++, lex_str(ls));
+	uint8_t attr = parse_attrib(ls, defattr);
+	ls->vstack[vidx].info = attr;
+	if ((attr & VSTACK_TBC)) {
+	  if (tbcvar != ~(BCReg)0)
+	    lj_lex_error(ls, 0, LJ_ERR_XTBCMULT);
+	  tbcvar = nvars-1;
+	}
       } while (lex_opt(ls, ','));
     }
     if (lex_opt(ls, '=')) {  /* Optional RHS. */
@@ -2729,6 +2781,8 @@ static void parse_local(LexState *ls, int vinfo)
     }
     assign_adjust(ls, nvars, nexps, &e);
     var_add(ls, nvars);
+    if (tbcvar != ~(BCReg)0)
+      parse_tbc(ls, ls->fs->nactvar - nvars + tbcvar);
   }
 }
 
@@ -2793,6 +2847,8 @@ static void parse_return(LexState *ls, int eflags)
 	BCIns *ip = bcptr(fs, &e);
 	/* It doesn't pay off to add BC_VARGT just for 'return ...'. */
 	if (bc_op(*ip) == BC_VARG) goto notailcall;
+	/* No tail call in the scope of a to-be-closed variable. */
+	if (parse_tbcactive(ls)) goto notailcall;
 	fs->pc--;
 	ins = BCINS_AD(bc_op(*ip)-BC_CALL+BC_CALLT, bc_a(*ip), bc_c(*ip));
 #endif
@@ -2811,7 +2867,7 @@ static void parse_return(LexState *ls, int eflags)
       }
     }
   }
-  if (fs->flags & PROTO_CHILD)
+  if ((fs->flags & PROTO_CHILD) || fs->hastbc)
     bcemit_AJ(fs, BC_UCLO, 0, 0);  /* May need to close upvalues first. */
   bcemit_INS(fs, ins);
 }

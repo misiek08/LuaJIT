@@ -97,7 +97,7 @@ LJ_DATADEF const char *lj_err_allmsg =
 /* Unwind Lua stack and move error message to new top. */
 LJ_NOINLINE static void unwindstack(lua_State *L, TValue *top)
 {
-  lj_func_closeuv(L, top);
+  lj_func_dropuv(L, top);
   if (top < L->top-1) {
     copyTV(L, top, L->top-1);
     L->top = top+1;
@@ -200,6 +200,68 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
     exit(EXIT_FAILURE);
   }
   return L;  /* Anything non-NULL will do. */
+}
+
+/* Find the stack level the stack will be unwound to by an error.
+** Returns NULL if the error is not caught inside of this thread.
+*/
+static TValue *err_catchlevel(lua_State *L)
+{
+  TValue *frame = L->base-1;
+  void *cf = L->cframe;
+  while (cf) {
+    int32_t nres = cframe_nres(cframe_raw(cf));
+    if (nres < 0) {  /* C frame without Lua frame? */
+      TValue *top = restorestack(L, -nres);
+      if (frame < top)  /* Frame reached? */
+	return top;
+    }
+    if (frame <= tvref(L->stack)+LJ_FR2)
+      break;
+    switch (frame_typep(frame)) {
+    case FRAME_LUA:  /* Lua frame. */
+    case FRAME_LUAP:
+      frame = frame_prevl(frame);
+      break;
+    case FRAME_C:  /* C frame. */
+    unwind_c:
+      cf = cframe_prev(cf);
+      frame = frame_prevd(frame);
+      break;
+    case FRAME_CP:  /* Protected C frame. */
+      if (cframe_canyield(cf))  /* Resume? */
+	return NULL;  /* Leave to-be-closed variables to coroutine.close(). */
+      return frame - LJ_FR2;
+    case FRAME_CONT:  /* Continuation frame. */
+      if (frame_iscont_fficb(frame))
+	goto unwind_c;
+      /* fallthrough */
+    case FRAME_VARG:  /* Vararg frame. */
+      frame = frame_prevd(frame);
+      break;
+    case FRAME_PCALL:  /* FF pcall() frame. */
+    case FRAME_PCALLH:  /* FF pcall() frame inside hook. */
+      return frame_prevd(frame) + 1;
+    }
+  }
+  return NULL;  /* No C frame. Panic. */
+}
+
+/* Close pending to-be-closed variables before throwing an error.
+** The error object is at L->top-1. Returns the new error code.
+*/
+static int err_closetbc(lua_State *L, int errcode)
+{
+  if (errcode != LUA_YIELD && gcref(L->openupval) != NULL
+#if LJ_HASJIT
+      && !tvref(G(L)->jit_base)  /* Not for errors thrown inside a trace. */
+#endif
+      ) {
+    TValue *level = err_catchlevel(L);
+    if (level && level < L->top && lj_func_hastbc(L, level))
+      errcode = lj_func_closetbc_err(L, level, errcode);
+  }
+  return errcode;
 }
 
 /* -- External frame unwinding -------------------------------------------- */
@@ -770,6 +832,8 @@ LJ_NOINLINE void LJ_FASTCALL lj_err_throw(lua_State *L, int errcode)
   global_State *g = G(L);
   lj_trace_abort(g);
   L->status = LUA_OK;
+  errcode = err_closetbc(L, errcode);
+  lj_trace_abort(g);
 #if LJ_UNWIND_EXT
   err_raise_ext(g, errcode);
   /*
@@ -928,7 +992,7 @@ LJ_NOINLINE void LJ_FASTCALL lj_err_trace(lua_State *L, int errcode)
 #endif
 
 /* Formatted runtime error message. */
-LJ_NORET LJ_NOINLINE static void err_msgv(lua_State *L, ErrMsg em, ...)
+LJ_NOINLINE void lj_err_msgv(lua_State *L, ErrMsg em, ...)
 {
   const char *msg;
   va_list argp;
@@ -947,7 +1011,7 @@ LJ_NORET LJ_NOINLINE static void err_msgv(lua_State *L, ErrMsg em, ...)
 /* Non-vararg variant for better calling conventions. */
 LJ_NOINLINE void lj_err_msg(lua_State *L, ErrMsg em)
 {
-  err_msgv(L, em);
+  lj_err_msgv(L, em);
 }
 
 /* Lexer error. */
@@ -975,9 +1039,9 @@ LJ_NOINLINE void lj_err_optype(lua_State *L, cTValue *o, ErrMsg opm)
     const char *oname = NULL;
     const char *kind = lj_debug_slotname(pt, pc, (BCReg)(o-L->base), &oname);
     if (kind)
-      err_msgv(L, LJ_ERR_BADOPRT, opname, kind, oname, tname);
+      lj_err_msgv(L, LJ_ERR_BADOPRT, opname, kind, oname, tname);
   }
-  err_msgv(L, LJ_ERR_BADOPRV, opname, tname);
+  lj_err_msgv(L, LJ_ERR_BADOPRV, opname, tname);
 }
 
 /* Typecheck error for ordered comparisons. */
@@ -985,7 +1049,7 @@ LJ_NOINLINE void lj_err_comp(lua_State *L, cTValue *o1, cTValue *o2)
 {
   const char *t1 = lj_typename(o1);
   const char *t2 = lj_typename(o2);
-  err_msgv(L, t1 == t2 ? LJ_ERR_BADCMPV : LJ_ERR_BADCMPT, t1, t2);
+  lj_err_msgv(L, t1 == t2 ? LJ_ERR_BADCMPV : LJ_ERR_BADCMPT, t1, t2);
   /* This assumes the two "boolean" entries are commoned by the C compiler. */
 }
 
@@ -1003,7 +1067,7 @@ LJ_NOINLINE void lj_err_optype_call(lua_State *L, TValue *o)
     if (LJ_FR2) o++;
     setframe_pc(o, pc);
     L->top = L->base = o+1;
-    err_msgv(L, LJ_ERR_BADCALL, tname);
+    lj_err_msgv(L, LJ_ERR_BADCALL, tname);
   }
   lj_err_optype(L, o, LJ_ERR_OPCALL);
 }

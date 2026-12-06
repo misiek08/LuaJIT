@@ -214,7 +214,7 @@ static TValue *cpluaopen(lua_State *L, lua_CFunction dummy, void *ud)
 static void close_state(lua_State *L)
 {
   global_State *g = G(L);
-  lj_func_closeuv(L, tvref(L->stack));
+  lj_func_dropuv(L, tvref(L->stack));
   lj_gc_freeall(g);
   lj_assertG(gcref(g->gc.root) == obj2gco(L),
 	     "main thread is not first GC object");
@@ -336,8 +336,14 @@ LUA_API void lua_close(lua_State *L)
 #if LJ_HASPROFILE
   luaJIT_profile_stop(L);
 #endif
+  if (lj_func_hastbc(L, tvref(L->stack))) {
+    /* Close pending to-be-closed variables of the main thread. */
+    setnilV(L->top++);
+    lj_func_closetbc_err(L, tvref(L->stack), LUA_OK);
+    L->top--;
+  }
   setgcrefnull(g->cur_L);
-  lj_func_closeuv(L, tvref(L->stack));
+  lj_func_dropuv(L, tvref(L->stack));
   lj_gc_separateudata(g, 1);  /* Separate udata which have GC metamethods. */
 #if LJ_HASJIT
   G2J(g)->flags &= ~JIT_F_ON;
@@ -387,7 +393,7 @@ void LJ_FASTCALL lj_state_free(global_State *g, lua_State *L)
     ctype_ctsG(g)->L = mainthread(g);
 #endif
   if (gcref(L->openupval) != NULL) {
-    lj_func_closeuv(L, tvref(L->stack));
+    lj_func_dropuv(L, tvref(L->stack));
     lj_trace_abort(g);  /* For aa_uref soundness. */
     lj_assertG(gcref(L->openupval) == NULL, "stale open upvalues");
   }

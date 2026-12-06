@@ -779,6 +779,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  str PC, SAVE_PC
   |  bl extern lj_meta_istype  // (lua_State *L, BCReg ra, BCReg tp)
   |  .IOS ldr BASE, L->base
+  |  add PC, PC, #4			// Continue with next instruction.
   |  b ->cont_nop
   |
   |//-- Arithmetic metamethods ---------------------------------------------

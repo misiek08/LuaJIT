@@ -24,6 +24,7 @@
 #include "lj_tab.h"
 #include "lj_meta.h"
 #include "lj_state.h"
+#include "lj_func.h"
 #include "lj_frame.h"
 #if LJ_HASFFI
 #include "lj_ctype.h"
@@ -652,10 +653,75 @@ LJ_FUNCA_NORET void LJ_FASTCALL lj_ffh_coroutine_wrap_err(lua_State *L,
 							  lua_State *co);
 #endif
 
+/* Close a suspended or dead coroutine. Calls pending __close metamethods.
+** The error object is at L->top-1 and may be replaced. Returns the status.
+*/
+static int co_close(lua_State *L, lua_State *co, int status)
+{
+  TValue err;
+  MSize i, n;
+  copyTV(L, &err, L->top-1);
+  L->top--;
+  n = lj_func_tbcmove(L, co);  /* Anchor the values on our stack. */
+  lj_state_checkstack(L, 1);
+  copyTV(L, L->top++, &err);
+  /* Reset the coroutine to the dead state. */
+  lj_func_dropuv(co, tvref(co->stack));
+  co->base = co->top = tvref(co->stack)+1+LJ_FR2;
+  co->cframe = NULL;
+  co->status = LUA_OK;
+  for (i = 0; i < n; i++)  /* Highest variable first. */
+    status = lj_func_tbccall_err(L, L->top-1-n+i, status);
+  copyTV(L, L->top-1-n, L->top-1);
+  L->top -= n;
+  return status;
+}
+
+LJLIB_CF(coroutine_close)
+{
+  lua_State *co;
+  int status;
+  if (L->top > L->base && tvisthread(L->base))
+    co = threadV(L->base);
+  else if (L->top == L->base || tvisnil(L->base))
+    co = L;  /* Default is the running coroutine. */
+  else
+    lj_err_arg(L, 1, LJ_ERR_NOCORO);
+  status = co->status;
+  if (co == mainthread(G(L)))
+    lj_err_caller(L, LJ_ERR_COCLOSEM);
+  if (co == L)
+    lj_err_caller(L, LJ_ERR_COCLOSER);
+  if (co->cframe != NULL ||
+      (status == LUA_OK && co->base > tvref(co->stack)+1+LJ_FR2))
+    lj_err_caller(L, LJ_ERR_COCLOSEN);
+  if (status > LUA_YIELD) {  /* Dead with error. */
+    /* The resume moved the error object just above the top. */
+    copyTV(L, L->top, co->top < tvref(co->maxstack) ? co->top : niltv(L));
+  } else {
+    if (status == LUA_YIELD) status = LUA_OK;
+    setnilV(L->top);
+  }
+  L->top++;
+  status = co_close(L, co, status > LUA_YIELD ? status : LUA_OK);
+  if (status == LUA_OK) {
+    setboolV(L->top-1, 1);
+    return 1;
+  }
+  setboolV(L->top, 0);
+  copyTV(L, L->top+1, L->top-1);
+  copyTV(L, L->top-1, L->top);
+  copyTV(L, L->top, L->top+1);
+  L->top++;
+  return 2;
+}
+
 /* Error handler, called from assembler VM. */
 void LJ_FASTCALL lj_ffh_coroutine_wrap_err(lua_State *L, lua_State *co)
 {
   co->top--; copyTV(L, L->top, co->top); L->top++;
+  if (lj_func_hastbc(co, tvref(co->stack)))  /* Close it, like Lua 5.4. */
+    co_close(L, co, LUA_ERRRUN);
   if (tvisstr(L->top-1))
     lj_err_callermsg(L, strVdata(L->top-1));
   else
