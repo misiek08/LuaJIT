@@ -384,6 +384,33 @@ static void bcwrite_proto(BCWriteCtx *ctx, GCproto *pt)
   }
 }
 
+/* Check for bytecode extensions for Lua 5.3-5.5 in a prototype tree. */
+static int bcwrite_needlua55(GCproto *pt)
+{
+  BCIns *bc = proto_bc(pt);
+  MSize i;
+  for (i = 1; i < pt->sizebc; i++) {
+    BCOp op = bc_op(bc[i]);
+    if (op == BC_IDIV) return 1;
+    if (op == BC_ISTYPE) {  /* See lj_meta_istype(). */
+      BCReg d = bc_d(bc[i]);
+      if (d == ~LJ_TNIL+1 || d == ~LJ_TPROTO+1 ||
+	  d == ~LJ_TUPVAL+1 || d == ~LJ_TTRACE+1)
+	return 1;
+    }
+  }
+  if ((pt->flags & PROTO_CHILD)) {
+    ptrdiff_t j, n = pt->sizekgc;
+    GCRef *kr = mref(pt->k, GCRef) - 1;
+    for (j = 0; j < n; j++, kr--) {
+      GCobj *o = gcref(*kr);
+      if (o->gch.gct == ~LJ_TPROTO && bcwrite_needlua55(gco2pt(o)))
+	return 1;
+    }
+  }
+  return 0;
+}
+
 /* Write header of bytecode dump. */
 static void bcwrite_header(BCWriteCtx *ctx)
 {
@@ -398,7 +425,8 @@ static void bcwrite_header(BCWriteCtx *ctx)
   *p++ = (ctx->flags & (BCDUMP_F_STRIP | BCDUMP_F_FR2)) +
 	 LJ_BE*BCDUMP_F_BE +
 	 ((ctx->pt->flags & PROTO_FFI) ? BCDUMP_F_FFI : 0) +
-	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0);
+	 ((ctx->pt->flags & PROTO_BITOP) ? BCDUMP_F_BITOP : 0) +
+	 (bcwrite_needlua55(ctx->pt) ? BCDUMP_F_LUA55 : 0);
   if (!(ctx->flags & BCDUMP_F_STRIP)) {
     p = lj_strfmt_wuleb128(p, len);
     p = lj_buf_wmem(p, name, len);
