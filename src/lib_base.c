@@ -770,6 +770,9 @@ LJLIB_CF(coroutine_create)
 
 LJLIB_ASM(coroutine_yield)
 {
+#if LJ_55
+  lj_err_msg(L, L == mainthread(G(L)) ? LJ_ERR_CYIELDM : LJ_ERR_CYIELD);
+#endif
   lj_err_caller(L, LJ_ERR_CYIELD);
   return FFH_UNREACHABLE;
 }
@@ -834,12 +837,18 @@ static int co_close(lua_State *L, lua_State *co, int status)
   return status;
 }
 
-/* Lua 5.5: close the running coroutine. Finish it like a return. */
+/* Lua 5.5: close the running coroutine. Calls the pending __close
+** metamethods, then unwinds to the resume, skipping all pcall() and C
+** frames in between. The resume returns no results or the error.
+*/
 static int co_closeself(lua_State *L)
 {
   MSize i, n;
   int status = LUA_OK;
-  if (!cframe_canyield(L->cframe))
+  void *cf = L->cframe;
+  while (cframe_prev(cframe_raw(cf)))  /* Find the bottom C frame. */
+    cf = cframe_prev(cframe_raw(cf));
+  if (!cframe_canyield(cf))  /* Not resumed, e.g. called via lua_call(). */
     lj_err_msg(L, LJ_ERR_CYIELD);
   n = lj_func_tbcmove(L, L);  /* Highest variable first. */
   lj_func_dropuv(L, tvref(L->stack));
@@ -847,17 +856,10 @@ static int co_closeself(lua_State *L)
   setnilV(L->top++);  /* No error object. */
   for (i = 0; i < n; i++)
     status = lj_func_tbccall_err(L, L->top-1-n+i, status);
-  if (status != LUA_OK) {  /* Error in __close: kill the coroutine with it. */
-    /* Drop all frames up to the base function, so no pcall() catches it. */
-    TValue *base = tvref(L->stack)+2+2*LJ_FR2;
-    copyTV(L, base, L->top-1);
-    L->base = base; L->top = base+1;
-    lj_err_throw(L, status);
-  }
-  L->base = L->top = tvref(L->stack)+1+LJ_FR2;
-  L->cframe = NULL;
-  L->status = LUA_OK;
-  return -1;  /* Leave via the yield path, with no results. */
+  copyTV(L, L->top-1-n, L->top-1);
+  L->top -= n;
+  lj_err_throw(L, LJ_ERRCLOSE|status);
+  return 0;  /* Unreachable. */
 }
 
 LJLIB_CF(coroutine_close)
@@ -944,6 +946,50 @@ static void newproxy_weaktable(lua_State *L)
   t->nomm = (uint8_t)(~(1u<<MM_mode));
 }
 
+/* Get the __close metamethod of a value. Upvalue of the stub below. */
+static int tbcstub_closemm(lua_State *L)
+{
+  if (L->top <= L->base) return 0;
+  copyTV(L, L->top, lj_meta_lookup(L, L->base, MM_close));
+  L->top++;
+  return 1;
+}
+
+/* Create the Lua stub which calls the __close metamethods of pending
+** to-be-closed variables after an error caught by pcall() or xpcall().
+** It's entered after its first call. The arguments are the values, lowest
+** variable first, plus the message handler of xpcall() or false.
+** See err_tbcstub() in lj_err.c.
+*/
+static void tbcstub_init(lua_State *L, GCtab *env)
+{
+  static const char src[] =
+    "local pcall, xpcall, select, closemm = ...\n"
+    "return function(...)\n"
+    "  local ok, err = pcall(pcall)\n"  /* Entry after an error. */
+    "  local n = select('#', ...)\n"
+    "  local h = select(n, ...)\n"
+    "  for i = n-1, 1, -1 do\n"
+    "    local o = select(i, ...)\n"
+    "    local e\n"
+    "    if h == false then ok, e = pcall(closemm(o), o, err)\n"
+    "    else ok, e = xpcall(closemm(o), h, o, err) end\n"
+    "    if not ok then err = e end\n"
+    "  end\n"
+    "  return false, err\n"
+    "end\n";
+  if (luaL_loadbuffer(L, src, sizeof(src)-1, "=?") == LUA_OK) {
+    copyTV(L, L->top++, lj_tab_getstr(env, lj_str_newlit(L, "pcall")));
+    copyTV(L, L->top++, lj_tab_getstr(env, lj_str_newlit(L, "xpcall")));
+    copyTV(L, L->top++, lj_tab_getstr(env, lj_str_newlit(L, "select")));
+    lua_pushcfunction(L, tbcstub_closemm);
+    lua_call(L, 4, 1);
+    if (tvisfunc(L->top-1))
+      setgcref(G(L)->gcroot[GCROOT_TBCSTUB], obj2gco(funcV(L->top-1)));
+  }
+  L->top--;
+}
+
 LUALIB_API int luaopen_base(lua_State *L)
 {
   /* NOBARRIER: Table and value are the same. */
@@ -961,6 +1007,7 @@ LUALIB_API int luaopen_base(lua_State *L)
   }
 #endif
   LJ_LIB_REG(L, LUA_COLIBNAME, coroutine);
+  tbcstub_init(L, env);
   return 2;
 }
 

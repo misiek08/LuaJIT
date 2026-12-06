@@ -143,6 +143,39 @@ static TValue *func_tbcpop(lua_State *L, GCRef *pp)
   return o;
 }
 
+/* Close upvalues at some level or above, but keep the markers for
+** to-be-closed variables. Returns 1 if any such markers are left.
+*/
+int LJ_FASTCALL lj_func_closeopen(lua_State *L, TValue *level)
+{
+  return func_closeuv(L, level);
+}
+
+/* Count the to-be-closed variables at some level or above. */
+MSize lj_func_tbccount(lua_State *L, TValue *level)
+{
+  MSize n = 0;
+  GCobj *o;
+  for (o = gcref(L->openupval); o && uvval(gco2uv(o)) >= level;
+       o = gcref(o->gch.nextgc))
+    if (uvistbc(gco2uv(o))) n++;
+  return n;
+}
+
+/* Remove the lowest to-be-closed variable marker at some level or above.
+** Returns its slot or NULL. Doesn't allocate.
+*/
+TValue *lj_func_tbcpoplow(lua_State *L, TValue *level)
+{
+  GCRef *pp = &L->openupval, *found = NULL;
+  GCupval *uv;
+  while (gcref(*pp) != NULL && uvval((uv = gco2uv(gcref(*pp)))) >= level) {
+    if (uvistbc(uv)) found = pp;
+    pp = &uv->nextgc;
+  }
+  return found ? func_tbcpop(L, found) : NULL;
+}
+
 /* Close upvalues at some level or above and drop to-be-closed variables
 ** without calling their __close metamethod.
 */

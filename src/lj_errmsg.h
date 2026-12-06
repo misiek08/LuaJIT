@@ -74,6 +74,7 @@ ERRDEF(FORBAD,	"bad " LUA_QL("for") " %s (number expected, got %s)")
 ERRDEF(NOENV,	"no calling environment")
 #if LJ_55
 ERRDEF(CYIELD,	"attempt to yield across a C-call boundary")
+ERRDEF(CYIELDM,	"attempt to yield from outside a coroutine")
 #else
 ERRDEF(CYIELD,	"attempt to yield across C-call boundary")
 #endif

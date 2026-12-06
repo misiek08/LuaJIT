@@ -1316,6 +1316,9 @@ LUA_API int lua_yield(lua_State *L, int nresults)
 #endif
     }
   }
+#if LJ_55
+  if (L == mainthread(G(L))) lj_err_msg(L, LJ_ERR_CYIELDM);
+#endif
   lj_err_msg(L, LJ_ERR_CYIELD);
   return 0;  /* unreachable */
 }

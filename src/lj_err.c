@@ -106,16 +106,125 @@ LJ_NOINLINE static void unwindstack(lua_State *L, TValue *top)
   lj_state_relimitstack(L);
 }
 
+/* Unwind Lua stack across a C frame. Pending to-be-closed variables are
+** left to the catching frame or to coroutine.close(). Their slots and the
+** error object above them are kept on the stack.
+*/
+static void unwindstack_c(lua_State *L, TValue *top)
+{
+  if (!lj_func_closeopen(L, top))
+    unwindstack(L, top);
+}
+
+/* Find the call to resume the Lua stub for to-be-closed variables. */
+static const BCIns *err_tbcstubpc(GCproto *pt)
+{
+  const BCIns *pc = proto_bc(pt), *pe = pc + pt->sizebc;
+  for (; pc < pe; pc++)
+    if (bc_op(*pc) == BC_CALL) return pc;
+  return NULL;
+}
+
+/* Stack size needed by err_tbcstub(), relative to the base of the frame. */
+static ptrdiff_t err_tbcstubsize(GCproto *pt, const BCIns *pc, MSize n)
+{
+  return (ptrdiff_t)(n+1) + 1+LJ_FR2 + (ptrdiff_t)bc_a(*pc) + 1+LJ_FR2 +
+	 (ptrdiff_t)pt->framesize + 2;
+}
+
+/* Get the Lua stub which closes to-be-closed variables after an error. */
+static GCfunc *err_tbcstubfn(lua_State *L, const BCIns **pcp)
+{
+  GCobj *o = gcref(G(L)->gcroot[GCROOT_TBCSTUB]);
+  if (o) {
+    GCfunc *fn = gco2func(o);
+    if ((*pcp = err_tbcstubpc(funcproto(fn))) != NULL)
+      return fn;
+  }
+  return NULL;
+}
+
+/* Lua 5.4: __close metamethods called for an error caught by pcall() or
+** xpcall() may yield. Instead of calling them before unwinding, the
+** function called by pcall() is replaced with a vararg Lua stub, which
+** gets the pending to-be-closed values. The stub is entered right after
+** its first call, as if this call had returned false and the error object.
+** The stub calls the __close metamethods (protected, with the message
+** handler of xpcall) and returns false plus the final error object.
+**
+**   frame | o1 ... on h | stub VARG | v: stub locals | q: err
+**
+** The frame type of pcall() is changed to a vararg frame, so the return
+** of the stub goes to the caller of pcall(). Returns 0 if not applicable.
+*/
+static int err_tbcstub(lua_State *L, TValue *frame)
+{
+  TValue *base = frame+1, *v, *q, *o;
+  TValue err, h;
+  const BCIns *pc;
+  GCfunc *fn;
+  MSize n, i;
+  if (!lj_func_hastbc(L, base) || !(fn = err_tbcstubfn(L, &pc)))
+    return 0;
+  n = lj_func_tbccount(L, base);
+  if (err_tbcstubsize(funcproto(fn), pc, n) > tvref(L->maxstack) - base)
+    return 0;
+  v = base + (n+1) + 1+LJ_FR2;
+  q = v + bc_a(*pc) + 1+LJ_FR2;
+  copyTV(L, &err, L->top-1);
+  if (frame_func(frame_prevd(frame))->c.ffid == FF_xpcall)
+    copyTV(L, &h, frame_prevd(frame)+1);  /* Message handler. */
+  else
+    setboolV(&h, 0);
+  lj_func_closeopen(L, base);  /* Close upvalues before moving the values. */
+  for (i = 0; (o = lj_func_tbcpoplow(L, base)) != NULL; i++) {
+    lj_assertL(base+i <= o, "bad to-be-closed variable order");
+    copyTV(L, base+i, o);  /* Lowest variable first, so nothing is lost. */
+  }
+  lj_assertL(i == n, "bad to-be-closed variable count");
+  copyTV(L, base+n, &h);
+  /* Set up the vararg frame of the stub. */
+  setframe_gc(frame - LJ_FR2, obj2gco(fn), LJ_TFUNC);
+  setframe_ftsz(frame, frame_sized(frame) + FRAME_VARG);
+  setframe_gc(v-1-LJ_FR2, obj2gco(fn), LJ_TFUNC);
+  setframe_ftsz(v-1, ((char *)v - (char *)base) + FRAME_VARG);
+  /* Pretend the first call of the stub returns. */
+  setframe_gc(q-1-LJ_FR2, obj2gco(fn), LJ_TFUNC);
+  setframe_pc(q-1, pc+1);
+  copyTV(L, q, &err);
+  L->base = q;
+  L->top = q+1;
+  return 1;
+}
+
 /* Unwind until stop frame. Optionally cleanup frames. */
 static void *err_unwind(lua_State *L, void *stopcf, int errcode)
 {
   TValue *frame = L->base-1;
   void *cf = L->cframe;
+  int skip = (errcode & LJ_ERRCLOSE);  /* Skip all catching frames? */
+  if ((errcode & LJ_ERRSEARCH)) errcode = 0;
   while (cf) {
     int32_t nres = cframe_nres(cframe_raw(cf));
     if (nres < 0) {  /* C frame without Lua frame? */
       TValue *top = restorestack(L, -nres);
       if (frame < top) {  /* Frame reached? */
+	if (skip) {
+#if LJ_UNWIND_EXT
+	  if (errcode) {
+	    L->base = frame+1;
+	    L->cframe = cframe_prev(cf);
+	    unwindstack_c(L, top);
+	  } else if (cf != stopcf) {
+	    cf = cframe_prev(cf);
+	    continue;
+	  }
+	  return NULL;  /* Continue unwinding. */
+#else
+	  cf = cframe_prev(cf);
+	  continue;
+#endif
+	}
 	if (errcode) {
 	  L->base = frame+1;
 	  L->cframe = cframe_prev(cf);
@@ -137,7 +246,7 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
       if (errcode) {
 	L->base = frame_prevd(frame) + 1;
 	L->cframe = cframe_prev(cf);
-	unwindstack(L, frame - LJ_FR2);
+	unwindstack_c(L, frame - LJ_FR2);
       } else if (cf != stopcf) {
 	cf = cframe_prev(cf);
 	frame = frame_prevd(frame);
@@ -155,10 +264,15 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
 	if (errcode) {
 	  hook_leave(G(L));  /* Assumes nobody uses coroutines inside hooks. */
 	  L->cframe = NULL;
-	  L->status = (uint8_t)errcode;
+	  L->status = (uint8_t)(errcode & ~LJ_ERRCLOSE);
+	  if (errcode == LJ_ERRCLOSE) {  /* Closed itself: dead, no results. */
+	    lj_func_dropuv(L, tvref(L->stack));
+	    L->base = L->top = tvref(L->stack)+1+LJ_FR2;
+	  }
 	}
 	return cf;
       }
+      if (skip) goto unwind_c;
       if (errcode) {
 	L->base = frame_prevd(frame) + 1;
 	L->cframe = cframe_prev(cf);
@@ -174,6 +288,10 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
       break;
     case FRAME_PCALL:  /* FF pcall() frame. */
     case FRAME_PCALLH:  /* FF pcall() frame inside hook. */
+      if (skip) {
+	frame = frame_prevd(frame);
+	break;
+      }
       if (errcode) {
 	global_State *g;
 	if (errcode == LUA_YIELD) {
@@ -184,9 +302,11 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
 	setgcref(g->cur_L, obj2gco(L));
 	if (frame_typep(frame) == FRAME_PCALL)
 	  hook_leave(g);
-	L->base = frame_prevd(frame) + 1;
 	L->cframe = cf;
-	unwindstack(L, L->base);
+	if (!(frame_typep(frame) == FRAME_PCALL && err_tbcstub(L, frame))) {
+	  L->base = frame_prevd(frame) + 1;
+	  unwindstack(L, L->base);
+	}
       }
       return (void *)((intptr_t)cf | CFRAME_UNWIND_FF);
     }
@@ -203,13 +323,21 @@ static void *err_unwind(lua_State *L, void *stopcf, int errcode)
   return L;  /* Anything non-NULL will do. */
 }
 
+/* Status code returned by the landing pads. */
+#define err_retcode(errcode)	((errcode) & ~LJ_ERRCLOSE)
+/* Error code for the search phase of the external unwinder. */
+#define err_searchcode(errcode) \
+  (((errcode) & LJ_ERRCLOSE) ? (LJ_ERRCLOSE|LJ_ERRSEARCH) : 0)
+
 /* Find the stack level the stack will be unwound to by an error.
 ** Returns NULL if the error is not caught inside of this thread.
+** Also returns the catching frame or NULL.
 */
-static TValue *err_catchlevel(lua_State *L)
+static TValue *err_catchlevel(lua_State *L, TValue **framep)
 {
   TValue *frame = L->base-1;
   void *cf = L->cframe;
+  *framep = NULL;
   while (cf) {
     int32_t nres = cframe_nres(cframe_raw(cf));
     if (nres < 0) {  /* C frame without Lua frame? */
@@ -242,10 +370,32 @@ static TValue *err_catchlevel(lua_State *L)
       break;
     case FRAME_PCALL:  /* FF pcall() frame. */
     case FRAME_PCALLH:  /* FF pcall() frame inside hook. */
+      *framep = frame;
       return frame_prevd(frame) + 1;
     }
   }
   return NULL;  /* No C frame. Panic. */
+}
+
+/* Check whether the to-be-closed variables for an error caught by a
+** pcall() frame can be closed by err_tbcstub() after unwinding. Grows the
+** stack for it, if needed.
+*/
+static int err_tbcdefer(lua_State *L, TValue *frame)
+{
+  const BCIns *pc;
+  GCfunc *fn = err_tbcstubfn(L, &pc);
+  ptrdiff_t need;
+  if (!fn || frame_typep(frame) != FRAME_PCALL)
+    return 0;
+  need = (frame+1 - L->top) +
+	 err_tbcstubsize(funcproto(fn), pc, lj_func_tbccount(L, frame+1));
+  if (need > tvref(L->maxstack) - L->top &&
+      lj_state_cpgrowstack(L, (MSize)need) != LUA_OK) {
+    L->top--;  /* Drop the stack overflow error. */
+    return 0;
+  }
+  return 1;
 }
 
 /* Close pending to-be-closed variables before throwing an error.
@@ -253,14 +403,19 @@ static TValue *err_catchlevel(lua_State *L)
 */
 static int err_closetbc(lua_State *L, int errcode)
 {
-  if (errcode != LUA_YIELD && gcref(L->openupval) != NULL
+  if (errcode != LUA_YIELD && !(errcode & LJ_ERRCLOSE) &&
+      gcref(L->openupval) != NULL
 #if LJ_HASJIT
       && !tvref(G(L)->jit_base)  /* Not for errors thrown inside a trace. */
 #endif
       ) {
-    TValue *level = err_catchlevel(L);
-    if (level && level < L->top && lj_func_hastbc(L, level))
+    TValue *frame;
+    TValue *level = err_catchlevel(L, &frame);
+    if (level && level < L->top && lj_func_hastbc(L, level)) {
+      if (frame && err_tbcdefer(L, frame))
+	return errcode;  /* Closed by err_tbcstub() during unwinding. */
       errcode = lj_func_closetbc_err(L, level, errcode);
+    }
   }
   return errcode;
 }
@@ -339,7 +494,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
     /* Unwind internal frames. */
     err_unwind(L, cf, errcode);
   } else {
-    void *cf2 = err_unwind(L, cf, 0);
+    void *cf2 = err_unwind(L, cf, err_searchcode(errcode));
     if (cf2) {  /* We catch it, so start unwinding the upper frames. */
 #if !LJ_TARGET_X86
       EXCEPTION_RECORD rec2;
@@ -363,7 +518,7 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
       */
       lj_vm_rtlunwind(cf, (void *)rec,
 	(cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
-	(void *)lj_vm_unwind_ff : (void *)lj_vm_unwind_c, errcode);
+	(void *)lj_vm_unwind_ff : (void *)lj_vm_unwind_c, err_retcode(errcode));
       /* lj_vm_rtlunwind does not return. */
 #else
       if (LJ_EXCODE_CHECK(rec->ExceptionCode)) {
@@ -387,7 +542,8 @@ LJ_FUNCA int lj_err_unwind_win(EXCEPTION_RECORD *rec,
       RtlUnwindEx(f, (void *)((cframe_unwind_ff(cf2) && errcode != LUA_YIELD) ?
 			      lj_vm_unwind_ff_eh :
 			      lj_vm_unwind_c_eh),
-		  rec, (void *)(uintptr_t)errcode, dispatch->ContextRecord,
+		  rec, (void *)(uintptr_t)err_retcode(errcode),
+		  dispatch->ContextRecord,
 		  dispatch->HistoryTable);
       /* RtlUnwindEx should never return. */
 #endif
@@ -508,7 +664,9 @@ LJ_FUNCA int lj_err_unwind_dwarf(int version, int actions,
   L = cframe_L(cf);
   if ((actions & _UA_SEARCH_PHASE)) {
 #if LJ_UNWIND_EXT
-    if (err_unwind(L, cf, 0) == NULL)
+    if (err_unwind(L, cf, LJ_UEXCLASS_CHECK(uexclass) ?
+			  err_searchcode(LJ_UEXCLASS_ERRCODE(uexclass)) : 0)
+	== NULL)
       return _URC_CONTINUE_UNWIND;
 #endif
     if (!LJ_UEXCLASS_CHECK(uexclass)) {
@@ -531,7 +689,7 @@ LJ_FUNCA int lj_err_unwind_dwarf(int version, int actions,
       return _URC_CONTINUE_UNWIND;
     } else if (cf) {
       ASMFunction ip;
-      _Unwind_SetGR(ctx, LJ_TARGET_EHRETREG, errcode);
+      _Unwind_SetGR(ctx, LJ_TARGET_EHRETREG, err_retcode(errcode));
       ip = cframe_unwind_ff(cf) ? lj_vm_unwind_ff_eh : lj_vm_unwind_c_eh;
       _Unwind_SetIP(ctx, (uintptr_t)lj_ptr_strip(ip));
       return _URC_INSTALL_CONTEXT;
@@ -541,7 +699,7 @@ LJ_FUNCA int lj_err_unwind_dwarf(int version, int actions,
       /* Workaround for ancient libgcc bug. Still present in RHEL 5.5. :-/
       ** Real fix: http://gcc.gnu.org/viewcvs/trunk/gcc/unwind-dw2.c?r1=121165&r2=124837&pathrev=153877&diff_format=h
       */
-      _Unwind_SetGR(ctx, LJ_TARGET_EHRETREG, errcode);
+      _Unwind_SetGR(ctx, LJ_TARGET_EHRETREG, err_retcode(errcode));
       _Unwind_SetIP(ctx, (uintptr_t)lj_vm_unwind_rethrow);
       return _URC_INSTALL_CONTEXT;
     }
@@ -755,7 +913,7 @@ LJ_FUNCA int lj_err_unwind_arm(int state, _Unwind_Control_Block *ucb,
     if ((state & _US_FORCE_UNWIND) || cf == NULL) break;
     _Unwind_SetGR(ctx, 15, (uint32_t)lj_vm_unwind_ext);
     _Unwind_SetGR(ctx, 0, (uint32_t)ucb);
-    _Unwind_SetGR(ctx, 1, (uint32_t)errcode);
+    _Unwind_SetGR(ctx, 1, (uint32_t)err_retcode(errcode));
     _Unwind_SetGR(ctx, 2, cframe_unwind_ff(cf) ?
 			    (uint32_t)lj_vm_unwind_ff_eh :
 			    (uint32_t)lj_vm_unwind_c_eh);
@@ -856,7 +1014,7 @@ LJ_NOINLINE void LJ_FASTCALL lj_err_throw(lua_State *L, int errcode)
     if (cframe_unwind_ff(cf))
       lj_vm_unwind_ff(cframe_raw(cf));
     else
-      lj_vm_unwind_c(cframe_raw(cf), errcode);
+      lj_vm_unwind_c(cframe_raw(cf), err_retcode(errcode));
   }
 #endif
   exit(EXIT_FAILURE);

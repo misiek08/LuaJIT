@@ -22,6 +22,9 @@ LJ_FUNC void LJ_FASTCALL lj_func_freeuv(global_State *g, GCupval *uv);
 
 LJ_FUNC void lj_func_newtbc(lua_State *L, TValue *slot);
 LJ_FUNC int lj_func_hastbc(lua_State *L, TValue *level);
+LJ_FUNC int LJ_FASTCALL lj_func_closeopen(lua_State *L, TValue *level);
+LJ_FUNC MSize lj_func_tbccount(lua_State *L, TValue *level);
+LJ_FUNC TValue *lj_func_tbcpoplow(lua_State *L, TValue *level);
 LJ_FUNC void lj_func_closetbc(lua_State *L, TValue *level, cTValue *err);
 LJ_FUNC int lj_func_closetbc_err(lua_State *L, TValue *level, int status);
 LJ_FUNC int lj_func_tbccall_err(lua_State *L, TValue *o, int status);

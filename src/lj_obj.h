@@ -584,6 +584,7 @@ typedef enum {
   GCROOT_IO_INPUT,	/* Userdata for default I/O input file. */
   GCROOT_IO_OUTPUT,	/* Userdata for default I/O output file. */
   GCROOT_VARARGS,	/* Helper for '...' with a named vararg table. */
+  GCROOT_TBCSTUB,	/* Closes to-be-closed variables after an error. */
 #if LJ_HASFFI
   GCROOT_FFI_FIN,	/* FFI finalizer table. */
 #endif
