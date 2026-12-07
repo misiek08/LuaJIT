@@ -53,11 +53,21 @@ if [ $# -eq 0 ]; then
            grep -v -e '^res$' -e nogc64)
   [ $# -gt 0 ] || die "no builds in $XTEST_OUT (run buildall.sh first)"
 fi
-# The arm64 builds are the references, so always run them.
+# The arm64 builds are the references, so run them for the needed variants.
 for ref in arm64-55 arm64-def; do
-  case " $* " in *" $ref "*) ;; *) [ -x "$XTEST_OUT/$ref/src/luajit" ] && set -- "$ref" "$@" ;; esac
+  case " $* " in
+  *" $ref "*) ;;
+  *) case $ref in *-55) pat='*-55*' ;; *) pat='*' ;; esac
+     need=
+     for tv in "$@"; do
+       case $tv in *-55*) [ "$pat" = '*-55*' ] && need=1 ;; *) [ "$pat" = '*' ] && need=1 ;; esac
+     done
+     [ -n "$need" ] && [ -x "$XTEST_OUT/$ref/src/luajit" ] && set -- "$ref" "$@" ;;
+  esac
 done
 
+# Only compare against references from this run.
+rm -rf "$R/native-55" "$R/native-def"
 to=$(command -v timeout || command -v gtimeout)
 [ -n "$to" ] && to="$to $XRUN_TIMEOUT"
 [ -n "$NAT_55" ] && runall native-55 "$NAT_55" $to "$NAT_55"
@@ -71,6 +81,7 @@ for tv in "$@"; do
   for ref in native-$v arm64-$v; do
     [ "$ref" = "$tv" ] && continue
     [ -d "$R/$ref" ] || continue
+    case $ref in arm64-*) case " $* " in *" $ref "*) ;; *) continue ;; esac ;; esac
     for f in $TESTS; do for m in jit joff; do
       if ! cmp -s "$R/$ref/$f.$m" "$R/$tv/$f.$m"; then
         echo "  DIFF vs $ref: $f.$m"
