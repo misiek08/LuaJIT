@@ -400,7 +400,7 @@ static lua_Number strfmt_checkint(lua_State *L, int arg)
 {
   lua_Number n = lj_lib_checknum(L, arg);
 #if LJ_55
-  if (!(n >= -9223372036854775808.0 && n < 18446744073709551616.0 &&
+  if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0 &&
 	n == lj_vm_floor(n)))  /* Lua 5.3+ needs an integer representation. */
     lj_err_arg(L, arg, LJ_ERR_NOINTREP);
 #endif
@@ -408,6 +408,38 @@ static lua_Number strfmt_checkint(lua_State *L, int arg)
 }
 
 #if LJ_55
+/* Put a number as a literal for %q, like Lua 5.5. Returns 0 if no number. */
+static int strfmt_putquotednum(SBuf *sb, cTValue *o)
+{
+  if (tvisint(o)) {
+    lj_strfmt_putint(sb, intV(o));
+  } else if (tvisnum(o)) {
+    lua_Number n = numV(o);
+    if (n == (lua_Number)HUGE_VAL)
+      lj_buf_putmem(sb, "1e9999", 6);
+    else if (n == -(lua_Number)HUGE_VAL)
+      lj_buf_putmem(sb, "-1e9999", 7);
+    else if (n != n)
+      lj_buf_putmem(sb, "(0/0)", 5);
+    else if (n >= -9007199254740992.0 && n <= 9007199254740992.0 &&
+	     n == lj_vm_floor(n) && !tvismzero(o))
+      lj_strfmt_putfnum_int(sb, STRFMT_INT, n);  /* Integer. */
+    else
+      lj_strfmt_putfnum(sb, STRFMT_A, n);  /* Float. */
+#if LJ_HASFFI
+  } else if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64) {
+    int64_t i = *(int64_t *)cdataptr(cdataV(o));
+    if (i == INT64_MIN)
+      lj_buf_putmem(sb, "0x8000000000000000", 18);
+    else
+      lj_strfmt_putfxint(sb, STRFMT_INT, (uint64_t)i);
+#endif
+  } else {
+    return 0;
+  }
+  return 1;
+}
+
 /* Check a conversion specification like Lua 5.5. spec points to '%'. */
 static void strfmt_checkspec(lua_State *L, const char *spec)
 {
@@ -496,6 +528,15 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	  }
 	}
 #endif
+#if LJ_55
+	if (tvisstr(o)) {  /* Exact integer string. */
+	  int64_t v;
+	  if (lj_lib_toint64(L, o, &v, 1) == 1) {
+	    lj_strfmt_putfxint(sb, sf, (uint64_t)v);
+	    break;
+	  }
+	}
+#endif
 	lj_strfmt_putfnum_int(sb, sf, strfmt_checkint(L, arg));
 	break;
       case STRFMT_UINT:
@@ -512,6 +553,15 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	  }
 	}
 #endif
+#if LJ_55
+	if (tvisstr(o)) {  /* Exact integer string. */
+	  int64_t v;
+	  if (lj_lib_toint64(L, o, &v, 1) == 1) {
+	    lj_strfmt_putfxint(sb, sf, (uint64_t)v);
+	    break;
+	  }
+	}
+#endif
 	lj_strfmt_putfnum_uint(sb, sf, strfmt_checkint(L, arg));
 	break;
       case STRFMT_NUM:
@@ -522,9 +572,12 @@ int lj_strfmt_putarg(lua_State *L, SBuf *sb, int arg, int retry)
 	const char *s;
 	cTValue *mo;
 #if LJ_55
-	if ((sf & STRFMT_T_QUOTED) && !(tvisstr(o) || tvisbuf(o) ||
-	    tvisnumber(o) || tvisnil(o) || tvisbool(o)))
-	  lj_err_arg(L, arg, LJ_ERR_STRFMTLIT);
+	if ((sf & STRFMT_T_QUOTED) && !(tvisstr(o) || tvisbuf(o))) {
+	  if (strfmt_putquotednum(sb, o))
+	    break;
+	  if (!(tvisnil(o) || tvisbool(o)))
+	    lj_err_arg(L, arg, LJ_ERR_STRFMTLIT);
+	}
 #endif
 	if (LJ_UNLIKELY(!tvisstr(o) && !tvisbuf(o)) && retry >= 0 &&
 	    !tvisnil(mo = lj_meta_lookup(L, o, MM_tostring))) {

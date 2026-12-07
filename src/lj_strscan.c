@@ -540,6 +540,48 @@ int LJ_FASTCALL lj_strscan_num(GCstr *str, TValue *o)
   return (fmt != STRSCAN_ERROR);
 }
 
+#if LJ_55
+/* Scan an integer string like Lua 5.5 (l_str2int). Decimal integers must
+** fit into an int64_t, hexadecimal integers wrap around modulo 2^64.
+** Returns 0 if it's not an integer string (it may still be a float).
+*/
+int lj_strscan_int64(const char *p, MSize len, int64_t *v)
+{
+  const char *e = p + len;
+  uint64_t x = 0;
+  int neg = 0, empty = 1;
+  while (p < e && lj_char_isspace((uint8_t)*p)) p++;
+  if (p < e && *p == '-') { p++; neg = 1; } else if (p < e && *p == '+') p++;
+  if (e - p >= 2 && p[0] == '0' && (p[1] | 0x20) == 'x') {
+    for (p += 2; p < e && lj_char_isxdigit((uint8_t)*p); p++, empty = 0)
+      x = (x << 4) + (uint64_t)(*p <= '9' ? *p - '0' : (*p | 0x20) - 'a' + 10);
+  } else {
+    for (; p < e && lj_char_isdigit((uint8_t)*p); p++, empty = 0) {
+      uint64_t d = (uint64_t)(*p - '0');
+      if (x > (U64x(7fffffff,ffffffff) + (uint64_t)neg - d) / 10)
+	return 0;  /* Overflow: it's a float. */
+      x = x * 10 + d;
+    }
+  }
+  while (p < e && lj_char_isspace((uint8_t)*p)) p++;
+  if (empty || p != e) return 0;
+  *v = (int64_t)(neg ? ~x + 1 : x);
+  return 1;
+}
+
+/* String to number conversion for IR_STRTO. Fails for integer strings
+** beyond 2^53 or wrapping around, so the trace exits. The interpreter
+** converts them exactly, e.g. to an int64_t cdata.
+*/
+int LJ_FASTCALL lj_strscan_numjit(GCstr *str, TValue *o)
+{
+  int64_t v;
+  if (!lj_strscan_num(str, o)) return 0;
+  return (numV(o) > -9007199254740992.0 && numV(o) < 9007199254740992.0) ||
+	 !lj_strscan_int64(strdata(str), str->len, &v);
+}
+#endif
+
 #if LJ_DUALNUM
 int LJ_FASTCALL lj_strscan_number(GCstr *str, TValue *o)
 {

@@ -236,12 +236,41 @@ static void meta_strarith(lua_State *L, cTValue *rb, cTValue *rc, MMS mm)
 #endif
 
 /* Helper for arithmetic instructions. Coercion, metamethod. */
+#if LJ_55 && LJ_HASFFI
+/* Convert an integer string exactly, like Lua 5.5. Beyond 2^53 it's an
+** int64_t cdata. This needs a loaded FFI, because luaopen_ffi() might
+** reallocate the stack.
+*/
+static cTValue *meta_strbigint(lua_State *L, cTValue *o, TValue *tmp)
+{
+  int64_t v;
+  if (tvisstr(o) && lj_strscan_int64(strVdata(o), strV(o)->len, &v)) {
+    if (v >= -((int64_t)1 << 53) && v <= ((int64_t)1 << 53)) {
+      setnumV(tmp, (lua_Number)v);
+    } else if (ctype_ctsG(G(L))) {
+      GCcdata *cd = lj_cdata_new_(L, CTID_INT64, 8);
+      *(int64_t *)cdataptr(cd) = v;
+      setcdataV(L, tmp, cd);  /* No GC until mmcall() anchors it. */
+    } else {
+      return o;
+    }
+    return tmp;
+  }
+  return o;
+}
+#endif
+
 TValue *lj_meta_arith(lua_State *L, TValue *ra, cTValue *rb, cTValue *rc,
 		      BCReg op)
 {
   MMS mm = bcmode_mm(op);
   TValue tempb, tempc;
   cTValue *b, *c;
+#if LJ_55 && LJ_HASFFI
+  TValue bigb, bigc;
+  rb = meta_strbigint(L, rb, &bigb);
+  rc = meta_strbigint(L, rc, &bigc);
+#endif
   if ((b = str2num(rb, &tempb)) != NULL &&
       (c = str2num(rc, &tempc)) != NULL) {  /* Try coercion first. */
     setnumV(ra, lj_vm_foldarith(numV(b), numV(c), (int)mm-MM_add));

@@ -559,7 +559,8 @@ like a to-be-closed variable.</li>
 <li>Numbers are converted to strings with enough digits to read them
 back, like Lua&nbsp;5.5.</li>
 <li>Integer formats of <tt>string.format()</tt> need numbers with an
-integer representation.</li>
+integer representation. <tt>%q</tt> formats numbers as literals, like
+Lua&nbsp;5.5, e.g. <tt>1e9999</tt> for infinity or hexadecimal floats.</li>
 <li><tt>int64_t</tt> cdata (e.g. <tt>math.maxinteger</tt>) behave like
 Lua&nbsp;5.5 integers. <tt>tostring()</tt>, <tt>..</tt>,
 <tt>table.concat()</tt> and <tt>io.write()</tt> convert them without the
@@ -589,7 +590,11 @@ handle integer cdata exactly. Other library functions and the Lua/C API
 accept integer cdata as numbers. Arguments for 32&nbsp;bit integers are
 saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.
 <tt>tonumber()</tt> returns <tt>int64_t</tt> cdata beyond
-&plusmn;2<sup>53</sup> unchanged.</li>
+&plusmn;2<sup>53</sup> unchanged. Integer strings are converted exactly,
+e.g. <tt>tonumber("9223372036854775807")</tt> is an <tt>int64_t</tt>
+cdata and hexadecimal integer strings wrap around.
+<tt>math.random()</tt> needs integer arguments and
+<tt>math.random(0)</tt> returns a random 64&nbsp;bit integer.</li>
 <li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
 <li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
 <li>Equality comparisons call the <tt>__eq</tt> metamethod of the first

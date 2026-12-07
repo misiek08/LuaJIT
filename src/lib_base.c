@@ -373,6 +373,14 @@ LJLIB_ASM(tonumber)		LJLIB_REC(.)
   int32_t base = lj_lib_optint(L, 2, 10);
   if (base == 10) {
     TValue *o = lj_lib_checkany(L, 1);
+#if LJ_55 && LJ_HASFFI
+    int64_t v;
+    if (tvisstr(o) && lj_strscan_int64(strVdata(o), strV(o)->len, &v)) {
+      lj_lib_pushint64(L, v);  /* Exact integer, e.g. int64_t cdata. */
+      copyTV(L, L->base-1-LJ_FR2, L->top-1);
+      return FFH_RES(1);
+    }
+#endif
     if (lj_strscan_numberobj(o)) {
       copyTV(L, L->base-1-LJ_FR2, o);
       return FFH_RES(1);

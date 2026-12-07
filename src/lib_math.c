@@ -255,6 +255,46 @@ LJLIB_CF(math_random)		LJLIB_REC(.)
   PRNGState *rs = (PRNGState *)(uddata(udataV(lj_lib_upvalue(L, 1))));
   U64double u;
   double d;
+#if LJ_55
+  if (n > 0) {  /* Integer arguments, like Lua 5.5. */
+    int64_t lo = 1, up;
+    uint64_t lim, rv;
+    if (n > 2) lj_err_caller(L, LJ_ERR_NARGS);
+    if (n == 1) {
+      up = lj_lib_checkint64(L, 1);
+      if (up == 0) {  /* Random 64 bit integer. */
+	lj_lib_pushint64(L, (int64_t)lj_prng_u64(rs));
+	return 1;
+      }
+    } else {
+      lo = lj_lib_checkint64(L, 1);
+      up = lj_lib_checkint64(L, 2);
+    }
+    if (lo > up) lj_err_arg(L, 1, LJ_ERR_RNDEMPTY);
+    if (lo >= -((int64_t)1 << 53) && up <= ((int64_t)1 << 53)) {
+      /* Same as below and in the JIT compiler. */
+      u.u64 = lj_prng_u64d(rs);
+      d = lj_vm_floor((u.d - 1.0) * ((lua_Number)up - (lua_Number)lo + 1.0)) +
+	  (lua_Number)lo;
+      setint64V(L->top-1, (int64_t)d);
+      return 1;
+    }
+    /* Project a 64 bit random integer to [lo, up], like Lua 5.5. */
+    lim = (uint64_t)up - (uint64_t)lo;
+    rv = lj_prng_u64(rs);
+    if ((lim & (lim + 1)) > 0) {  /* lim+1 is not a power of 2? */
+      uint64_t m = lim;
+      m |= m >> 1; m |= m >> 2; m |= m >> 4; m |= m >> 8; m |= m >> 16;
+      m |= m >> 32;  /* Smallest 2^b-1 not less than lim. */
+      while ((rv &= m) > lim)
+	rv = lj_prng_u64(rs);
+    } else {
+      rv &= lim;
+    }
+    lj_lib_pushint64(L, (int64_t)((uint64_t)lo + rv));
+    return 1;
+  }
+#endif
   u.u64 = lj_prng_u64d(rs);
   d = u.d - 1.0;
   if (n > 0) {

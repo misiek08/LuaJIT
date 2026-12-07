@@ -332,6 +332,11 @@ int lj_lib_toint64(lua_State *L, cTValue *o, int64_t *v, int strconv)
     return 1;
   } else if (tvisnum(o)) {
     return lib_num2i64(numV(o), v);
+#if LJ_55
+  } else if (strconv && tvisstr(o) &&
+	     lj_strscan_int64(strVdata(o), strV(o)->len, v)) {
+    return 1;  /* Exact integer string. */
+#endif
   } else if (strconv && tvisstr(o) && lj_strscan_num(strV(o), &tmp)) {
     return lib_num2i64(numberVnum(&tmp), v);
 #if LJ_HASFFI

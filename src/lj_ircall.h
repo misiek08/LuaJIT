@@ -62,6 +62,11 @@ typedef struct CCallInfo {
 
 /* Helpers for conditional function definitions. */
 #define IRCALLCOND_ANY(x)		x
+#if LJ_55
+#define IRCALLCOND_STRTO(x)		lj_strscan_numjit
+#else
+#define IRCALLCOND_STRTO(x)		x
+#endif
 
 #if LJ_TARGET_X86ORX64 || LJ_TARGET_ARM64
 #define IRCALLCOND_FPMATH(x)		NULL
@@ -154,7 +159,7 @@ typedef struct CCallInfo {
   _(ANY,	lj_str_cmp,		2,  FN, INT, CCI_NOFPRCLOBBER) \
   _(ANY,	lj_str_find,		4,   N, PGC, 0) \
   _(ANY,	lj_str_new,		3,   S, STR, CCI_L|CCI_T) \
-  _(ANY,	lj_strscan_num,		2,  FN, INT, 0) \
+  _(STRTO,	lj_strscan_num,		2,  FN, INT, 0) \
   _(ANY,	lj_strfmt_int,		2,  FN, STR, CCI_L|CCI_T) \
   _(ANY,	lj_strfmt_num,		2,  FN, STR, CCI_L|CCI_T) \
   _(ANY,	lj_strfmt_char,		2,  FN, STR, CCI_L|CCI_T) \

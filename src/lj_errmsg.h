@@ -56,6 +56,8 @@ ERRDEF(NOVAL,	"value expected")
 ERRDEF(NOINTREP,	"number has no integer representation")
 #if LJ_55
 ERRDEF(NOINTREPV,	"number (%s " LUA_QS ") has no integer representation")
+ERRDEF(NARGS,	"wrong number of arguments")
+ERRDEF(RNDEMPTY,	"interval is empty")
 #endif
 ERRDEF(NOCORO,	"coroutine expected")
 ERRDEF(NOTABN,	"nil or table expected")

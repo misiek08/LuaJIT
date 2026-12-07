@@ -6,6 +6,8 @@
 #define lj_ffrecord_c
 #define LUA_CORE
 
+#include <math.h>
+
 #include "lj_obj.h"
 
 #if LJ_HASJIT
@@ -850,10 +852,49 @@ static void LJ_FASTCALL recff_math_minmax(jit_State *J, RecordFFData *rd)
   J->base[0] = tr;
 }
 
+#if LJ_55
+/* Check an integer argument of math.random() within +-2^53. */
+static TRef recff_random_arg(jit_State *J, TRef tr, cTValue *o)
+{
+  lua_Number n;
+  if (!tref_isnumber(tr) || !tvisnumber(o))
+    lj_trace_err(J, LJ_TRERR_NYIFFU);  /* E.g. int64 cdata. */
+  n = numberVnum(o);
+  if (!(n >= -9007199254740992.0 && n <= 9007199254740992.0 &&
+	n == lj_vm_floor(n)))
+    lj_trace_err(J, LJ_TRERR_NYIFFU);  /* Error or 64 bit path. */
+  tr = lj_ir_tonum(J, tr);
+  if (!tref_isk(tr)) {
+    emitir(IRTG(IR_EQ, IRT_NUM), emitir(IRTN(IR_FPMATH), tr, IRFPM_FLOOR), tr);
+    emitir(IRTG(IR_LE, IRT_NUM), tr, lj_ir_knum(J, 9007199254740992.0));
+    emitir(IRTG(IR_GE, IRT_NUM), tr, lj_ir_knum(J, -9007199254740992.0));
+  }
+  return tr;
+}
+#endif
+
 static void LJ_FASTCALL recff_math_random(jit_State *J, RecordFFData *rd)
 {
   GCudata *ud = udataV(&J->fn->c.upvalue[0]);
   TRef tr, one;
+#if LJ_55
+  if (J->base[0]) {  /* Check the arguments like lj_cf_math_random. */
+    TRef lo, up;
+    if (J->base[1]) {
+      if (J->base[2]) lj_trace_err(J, LJ_TRERR_NYIFFU);
+      lo = recff_random_arg(J, J->base[0], &rd->argv[0]);
+      up = recff_random_arg(J, J->base[1], &rd->argv[1]);
+      if (!(numberVnum(&rd->argv[0]) <= numberVnum(&rd->argv[1])))
+	lj_trace_err(J, LJ_TRERR_NYIFFU);
+    } else {
+      lo = lj_ir_knum_one(J);
+      up = recff_random_arg(J, J->base[0], &rd->argv[0]);
+      if (!(numberVnum(&rd->argv[0]) >= 1.0))
+	lj_trace_err(J, LJ_TRERR_NYIFFU);  /* Error or random(0). */
+    }
+    emitir(IRTG(IR_LE, IRT_NUM), lo, up);
+  }
+#endif
   lj_ir_kgc(J, obj2gco(ud), IRT_UDATA);  /* Prevent collection. */
   tr = lj_ir_call(J, IRCALL_lj_prng_u64d, lj_ir_kptr(J, uddata(ud)));
   one = lj_ir_knum_one(J);

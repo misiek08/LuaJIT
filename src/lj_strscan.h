@@ -25,6 +25,10 @@ typedef enum {
 LJ_FUNC StrScanFmt lj_strscan_scan(const uint8_t *p, MSize len, TValue *o,
 				   uint32_t opt);
 LJ_FUNC int LJ_FASTCALL lj_strscan_num(GCstr *str, TValue *o);
+#if LJ_55
+LJ_FUNC int lj_strscan_int64(const char *p, MSize len, int64_t *v);
+LJ_FUNC int LJ_FASTCALL lj_strscan_numjit(GCstr *str, TValue *o);
+#endif
 #if LJ_DUALNUM
 LJ_FUNC int LJ_FASTCALL lj_strscan_number(GCstr *str, TValue *o);
 #else

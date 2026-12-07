@@ -931,7 +931,11 @@ LJFOLD(STRTO KGC)
 LJFOLDF(kfold_strto)
 {
   TValue n;
+#if LJ_55
+  if (lj_strscan_numjit(ir_kstr(fleft), &n))
+#else
   if (lj_strscan_num(ir_kstr(fleft), &n))
+#endif
     return lj_ir_knum(J, numV(&n));
   return FAILFOLD;
 }
