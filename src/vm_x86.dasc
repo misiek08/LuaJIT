@@ -4156,8 +4156,24 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   case BC_MODVN:
     |  ins_arithpre movsd, xmm1
     |->BC_MODVN_Z:
+#if LJ_55
+    |  mov RB, BASE			// Lua 5.3+ float modulo.
+    |.if not X64
+    |  movsd FPARG1, xmm0
+    |  movsd FPARG3, xmm1
+    |.endif
+    |  call extern lj_vm_modnum
+    |  movzx RA, PC_RA
+    |  mov BASE, RB
+    |.if X64
+    |  ins_arithpost
+    |.else
+    |  fstp qword [BASE+RA*8]
+    |.endif
+#else
     |  call ->vm_mod
     |  ins_arithpost
+#endif
     |  ins_next
     break;
   case BC_MODNV: case BC_MODVV:

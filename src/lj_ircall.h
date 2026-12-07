@@ -64,8 +64,10 @@ typedef struct CCallInfo {
 #define IRCALLCOND_ANY(x)		x
 #if LJ_55
 #define IRCALLCOND_STRTO(x)		lj_strscan_numjit
+#define IRCALLCOND_LJ55(x)		x
 #else
 #define IRCALLCOND_STRTO(x)		x
+#define IRCALLCOND_LJ55(x)		NULL
 #endif
 
 #if LJ_TARGET_X86ORX64 || LJ_TARGET_ARM64
@@ -223,6 +225,7 @@ typedef struct CCallInfo {
   _(ANY,	log,			1,   N, NUM, XA_FP) \
   _(ANY,	lj_vm_log2,		1,   N, NUM, XA_FP) \
   _(ANY,	pow,			2,   N, NUM, XA2_FP) \
+  _(LJ55,	lj_vm_modnum,		2,   N, NUM, XA2_FP) \
   _(ANY,	atan2,			2,   N, NUM, XA2_FP) \
   _(ANY,	ldexp,			2,   N, NUM, XA_FP) \
   _(SOFTFP,	lj_vm_tobit,		1,   N, INT, XA_FP32) \

@@ -2450,6 +2450,28 @@ static void build_subroutines(BuildCtx *ctx)
   |
   |  // double lj_vm_mod(double dividend, double divisor);
   |->vm_mod:
+#if LJ_55
+  |  // Lua 5.3+ float modulo. Same calling convention as below.
+  |  push {BASE, lr}
+  |.if FPU
+  |.if HFABI
+  |  vmov.f64 d0, d6
+  |  vmov.f64 d1, d7
+  |.else
+  |  vmov CARG1, CARG2, d6
+  |  vmov CARG3, CARG4, d7
+  |.endif
+  |  bl extern lj_vm_modnum
+  |.if HFABI
+  |  vmov.f64 d6, d0
+  |.else
+  |  vmov d6, CARG1, CARG2
+  |.endif
+  |.else
+  |  bl extern lj_vm_modnum
+  |.endif
+  |  pop {BASE, pc}
+#else
   |.if FPU
   |  // Special calling convention. Also, RC (r11) is not preserved.
   |  vdiv.f64 d0, d6, d7
@@ -2473,6 +2495,7 @@ static void build_subroutines(BuildCtx *ctx)
   |  add sp, sp, #20
   |  pop {pc}
   |.endif
+#endif
   |
   |  // int lj_vm_modi(int dividend, int divisor);
   |->vm_modi:

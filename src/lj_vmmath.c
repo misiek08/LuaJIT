@@ -47,10 +47,28 @@ LJ_FUNCA double lj_wrap_fmod(double x, double y) { return fmod(x, y); }
 ** But the current state of C compilers is a mess in this regard.
 ** Also, this function is not performance sensitive at all.
 */
+#if !LJ_55
 LJ_NOINLINE static double lj_vm_floormul(double x, double y)
 {
   return lj_vm_floor(x / y) * y;
 }
+#endif
+
+#if LJ_55
+/* Lua 5.3+ float modulo: fmod() with the sign of the divisor. This is
+** exact, unlike x - floor(x/y)*y, e.g. for 1e17 % 3 or 5 % math.huge.
+** A zero result is always +0, as with x - floor(x/y)*y.
+*/
+double lj_vm_modnum(double x, double y)
+{
+  double m = fmod(x, y);
+  if (m > 0 ? y < 0 : (m < 0 && y > 0))
+    m += y;
+  else if (m == 0)
+    m = 0.0;
+  return m;
+}
+#endif
 
 double lj_vm_foldarith(double x, double y, int op)
 {
@@ -59,7 +77,11 @@ double lj_vm_foldarith(double x, double y, int op)
   case IR_SUB - IR_ADD: return x-y; break;
   case IR_MUL - IR_ADD: return x*y; break;
   case IR_DIV - IR_ADD: return x/y; break;
+#if LJ_55
+  case IR_MOD - IR_ADD: return lj_vm_modnum(x, y); break;
+#else
   case IR_MOD - IR_ADD: return x-lj_vm_floormul(x, y); break;
+#endif
   case IR_POW - IR_ADD: return pow(x, y); break;
   case IR_NEG - IR_ADD: return -x; break;
   case IR_ABS - IR_ADD: return fabs(x); break;

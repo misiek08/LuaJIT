@@ -3938,13 +3938,25 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
   /* -- Binary ops -------------------------------------------------------- */
 
     |.macro fpmod, a, b, c
+    ||#if LJ_55
+    |  load_got lj_vm_modnum		// Lua 5.3+ float modulo.
+    |  mov.d FARG1, b
+    |  call_extern
+    |.  mov.d FARG2, c
+    ||#else
     |  bal ->vm_floor		// floor(b/c)
     |.  div.d FARG1, b, c
     |  mul.d a, FRET1, c
     |  sub.d a, b, a		// b - floor(b/c)*c
+    ||#endif
     |.endmacro
 
     |.macro sfpmod
+    ||#if LJ_55
+    |  load_got lj_vm_modnum		// Lua 5.3+ float modulo.
+    |  call_extern
+    |.  nop
+    ||#else
     |  daddiu sp, sp, -16
     |
     |  load_got __divdf3
@@ -3967,6 +3979,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |.  move CARG2, CRET1
     |
     |  daddiu sp, sp, 16
+    ||#endif
     |.endmacro
 
     |.macro ins_arithpre, label

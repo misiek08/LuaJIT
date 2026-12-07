@@ -554,6 +554,10 @@ cdata, but the loop values must stay within &plusmn;2<sup>53</sup>, e.g.
 <tt>for i=1,math.maxinteger</tt> ends at 2<sup>53</sup>-1 and
 <tt>for i=math.maxinteger-2,math.maxinteger</tt> throws an error.</li>
 <li>The control variables of <tt>for</tt> loops are read-only.</li>
+<li>The modulo operator uses <tt>fmod()</tt> for non-integers, like
+Lua&nbsp;5.3+. This is exact, e.g. <tt>1e17 % 3</tt> is <tt>1</tt> and
+<tt>5 % math.huge</tt> is <tt>5</tt>. A zero result is always
+<tt>+0</tt>.</li>
 <li>The generic <tt>for</tt> loop accepts a fourth value, which is closed
 like a to-be-closed variable.</li>
 <li>Numbers are converted to strings with enough digits to read them

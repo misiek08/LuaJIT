@@ -14,6 +14,7 @@
 #include "lj_bc.h"
 #include "lj_ir.h"
 #include "lj_jit.h"
+#include "lj_ircall.h"
 #include "lj_iropt.h"
 #include "lj_trace.h"
 #include "lj_vm.h"
@@ -567,13 +568,19 @@ TRef lj_opt_narrow_mod(jit_State *J, TRef rb, TRef rc, TValue *vb, TValue *vc)
     emitir(IRTGI(IR_NE), rc, lj_ir_kint(J, 0));
     return emitir(IRTI(IR_MOD), rb, rc);
   }
-  /* b % c ==> b - floor(b/c)*c */
   rb = lj_ir_tonum(J, rb);
   rc = lj_ir_tonum(J, rc);
+#if LJ_55
+  /* Lua 5.3+ float modulo, see lj_vm_modnum(). */
+  UNUSED(tmp);
+  return lj_ir_call(J, IRCALL_lj_vm_modnum, rb, rc);
+#else
+  /* b % c ==> b - floor(b/c)*c */
   tmp = emitir(IRTN(IR_DIV), rb, rc);
   tmp = emitir(IRTN(IR_FPMATH), tmp, IRFPM_FLOOR);
   tmp = emitir(IRTN(IR_MUL), tmp, rc);
   return emitir(IRTN(IR_SUB), rb, tmp);
+#endif
 }
 
 /* -- Predictive narrowing of induction variables ------------------------- */

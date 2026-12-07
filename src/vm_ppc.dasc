@@ -4191,15 +4191,25 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |
     |.macro fpmod, a, b, c
     |->BC_MODVN_Z:
+    ||#if LJ_55
+    |  fmr FARG1, b			// Lua 5.3+ float modulo.
+    |  fmr FARG2, c
+    |  bl extern lj_vm_modnum
+    |  fmr a, FARG1
+    ||#else
     |  fdiv FARG1, b, c
     |  // NYI: Use internal implementation of floor.
     |  blex floor			// floor(b/c)
     |  fmul a, FARG1, c
     |  fsub a, b, a			// b - floor(b/c)*c
+    ||#endif
     |.endmacro
     |
     |.macro sfpmod
     |->BC_MODVN_Z:
+    ||#if LJ_55
+    |  bl extern lj_vm_modnum		// Lua 5.3+ float modulo.
+    ||#else
     |  stw CARG1, SFSAVE_1
     |  stw CARG2, SFSAVE_2
     |  mr SAVE0, CARG3
@@ -4214,6 +4224,7 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  lwz CARG1, SFSAVE_1
     |  lwz CARG2, SFSAVE_2
     |  blex __subdf3
+    ||#endif
     |.endmacro
     |
     |.macro ins_arithfp, fpins

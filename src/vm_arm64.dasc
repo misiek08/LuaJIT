@@ -2841,11 +2841,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |.endmacro
     |
     |.macro ins_arithmod, res, reg1, reg2
+    ||#if LJ_55
+    |  // Lua 5.3+ float modulo. Only used with FARG1, FARG1, FARG2.
+    |  bl extern lj_vm_modnum
+    ||#else
     |  fdiv d2, reg1, reg2
     |  frintm d2, d2
     |  // Cannot use fmsub, because FMA is not enabled by default.
     |  fmul d2, d2, reg2
     |  fsub res, reg1, d2
+    ||#endif
     |.endmacro
     |
     |.macro ins_arithdn, intins, fpins
