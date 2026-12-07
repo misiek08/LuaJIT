@@ -1,0 +1,39 @@
+Cross-architecture build and test scripts
+=========================================
+
+These scripts cross-build LuaJIT for other architectures and run the
+binaries under qemu-user in a podman container. They were written for an
+arm64 host (macOS with a podman machine, or arm64 Linux). The arm64 target
+is a native Linux build and serves as the reference for the others.
+
+Targets: x86 x64 arm armel ppc mips mipsel mips64 mips64el mips64r6el arm64
+
+One-time setup (the image is about 2 GB):
+
+  podman build -t localhost/luajit-xtest - < etc/xtest/Containerfile
+
+The 32 bit targets need a 32 bit host compiler for the build tools. This
+uses a static i686 binary, which the podman VM runs through its qemu-i386
+binfmt handler. Nothing is registered by these scripts.
+
+Single build and run:
+
+  etc/xtest/xbuild.sh . ppc /tmp/xt/ppc-55 -DLUAJIT_ENABLE_LUA55COMPAT
+  etc/xtest/xrun.sh ppc /tmp/xt/ppc-55 -e 'print(jit.arch, jit.status())'
+
+All targets, with and without LUA55COMPAT, then compare test output:
+
+  etc/xtest/buildall.sh
+  cd /path/to/tests && /path/to/LuaJIT/etc/xtest/validate.sh
+
+Build directories go to $XTEST_OUT (default $TMPDIR/luajit-xtest), which
+must be outside the source tree. On macOS, all paths must be below /Users,
+/private or /var/folders, because only these are shared with the VM.
+
+Known limitations:
+
+- x64 without GC64 cannot run: qemu-user ignores MAP_32BIT.
+- The JIT compiler crashes on mips64r6el under qemu, also with an unmodified
+  LuaJIT 2.1. Use -joff there.
+- Soft-float PPC and MIPS are not covered (no soft-float libc in Debian).
+- qemu runs are slow; use XRUN_TIMEOUT for tests that might not terminate.

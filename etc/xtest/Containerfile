@@ -1,0 +1,18 @@
+# Cross-build + qemu-user run environment for LuaJIT (native arm64 container).
+# Build (no context needed): podman build -t localhost/luajit-xtest - < Containerfile
+FROM docker.io/library/debian:trixie-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      make gcc libc6-dev rsync file ca-certificates qemu-user \
+      gcc-i686-linux-gnu          libc6-dev-i386-cross \
+      gcc-x86-64-linux-gnu        libc6-dev-amd64-cross \
+      gcc-arm-linux-gnueabihf     libc6-dev-armhf-cross \
+      gcc-arm-linux-gnueabi       libc6-dev-armel-cross \
+      gcc-powerpc-linux-gnu       libc6-dev-powerpc-cross \
+      gcc-mips-linux-gnu          libc6-dev-mips-cross \
+      gcc-mipsel-linux-gnu        libc6-dev-mipsel-cross \
+      gcc-mips64-linux-gnuabi64   libc6-dev-mips64-cross \
+      gcc-mips64el-linux-gnuabi64 libc6-dev-mips64el-cross \
+      gcc-mipsisa64r6el-linux-gnuabi64 libc6-dev-mips64r6el-cross \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
