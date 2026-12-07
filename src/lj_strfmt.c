@@ -672,6 +672,12 @@ GCstr * LJ_FASTCALL lj_strfmt_obj(lua_State *L, cTValue *o)
     return lj_str_newlit(L, "false");
   } else if (tvistrue(o)) {
     return lj_str_newlit(L, "true");
+#if LJ_55 && LJ_HASFFI
+  } else if (tviscdata(o) && cdataV(o)->ctypeid == CTID_INT64) {
+    SBuf *sb = lj_buf_tmp_(L);  /* Integers beyond 2^53. */
+    lj_strfmt_putfxint(sb, STRFMT_INT, *(uint64_t *)cdataptr(cdataV(o)));
+    return lj_buf_str(L, sb);
+#endif
   } else {
     char buf[8+2+2+16], *p = buf;
 #if LJ_55
