@@ -853,20 +853,93 @@ void lj_meta_call(lua_State *L, TValue *func, TValue *top)
 }
 
 /* Helper for FORI. Coercion. */
+#if LJ_55 && LJ_HASFFI
+/* Integer for loop with int64 cdata values (bit i of cd set for slot i).
+** The VMs loop with numbers, so all loop values must be exact numbers.
+** Like Lua 5.5, compute the exact number of iterations and clip the limit.
+*/
+static void meta_for_int64(lua_State *L, TValue *o, int64_t *v, int cd)
+{
+  const int64_t B = (int64_t)1 << 53;  /* Exact numbers: -B..B. */
+  int64_t init, step, lim;
+  uint64_t ustep, n, room;
+  ptrdiff_t i;
+  for (i = FORL_IDX; i <= FORL_STEP; i += FORL_STEP-FORL_IDX) {
+    if (!(cd & (1 << i))) {
+      if (!meta_forint55(L, o+i)) return;  /* Float loop: use numbers. */
+      v[i] = tvisint(o+i) ? intV(o+i) : (int64_t)numV(o+i);
+    }
+  }
+  init = v[FORL_IDX]; step = v[FORL_STEP];
+  if ((cd & (1 << FORL_STOP))) {
+    lim = v[FORL_STOP];
+  } else {  /* Convert the limit like forlimit() in Lua 5.5. */
+    lua_Number d = numberVnum(o+FORL_STOP);
+    d = step > 0 ? lj_vm_floor(d) : lj_vm_ceil(d);
+    if (d >= 9223372036854775808.0) {
+      if (step < 0) goto noloop;
+      lim = INT64_MAX;
+    } else if (d >= -9223372036854775808.0) {
+      lim = (int64_t)d;
+    } else {  /* Also NaN. */
+      if (step > 0) goto noloop;
+      lim = INT64_MIN;
+    }
+  }
+  if (step > 0 ? init > lim : init < lim) goto noloop;
+  ustep = step > 0 ? (uint64_t)step : ~(uint64_t)step + 1;
+  n = (step > 0 ? (uint64_t)lim - (uint64_t)init :
+		  (uint64_t)init - (uint64_t)lim) / ustep;  /* Steps. */
+  if (init >= -B && init <= B) {
+    if (ustep <= (uint64_t)B) {
+      /* Steps to the last value within -B..B. */
+      room = (uint64_t)(step > 0 ? B - init : init + B) / ustep;
+      if (n < room)
+	return;  /* All loop values and the next one are exact. */
+      if (room > ((uint64_t)1 << 32)) {
+	/* Clip a range that's practically never left, e.g. 1, maxinteger. */
+	if ((cd & (1 << FORL_STOP)))
+	  setnumV(o+FORL_STOP, (lua_Number)(init + (int64_t)(room-1) * step));
+	return;
+      }
+    }
+    if (n == 0 && (cd & (1 << FORL_STEP))) {  /* Run once with a huge step. */
+      lua_Number d = numberVnum(o+FORL_STOP);
+      if (step > 0 ? d < HUGE_VAL : d > -HUGE_VAL) {
+	setnumV(o+FORL_STEP, step > 0 ? HUGE_VAL : -HUGE_VAL);
+	return;
+      }
+    }
+  }
+  lj_err_msg(L, LJ_ERR_FORBIG);
+noloop:  /* Ensure the VM skips the loop. Only change cdata slots. */
+  if ((cd & (1 << FORL_IDX)))
+    setnumV(o+FORL_IDX, step > 0 ? HUGE_VAL : -HUGE_VAL);
+  else if ((cd & (1 << FORL_STOP)))
+    setnumV(o+FORL_STOP, step > 0 ? -HUGE_VAL : HUGE_VAL);
+}
+#endif
+
 void LJ_FASTCALL lj_meta_for(lua_State *L, TValue *o)
 {
 #if LJ_55
   static const char *const what[3] = { "initial value", "limit", "step" };
+  int64_t v[3];
+  int cd = 0;
   ptrdiff_t i;
   for (i = 0; i <= 2; i++) {
-    int64_t v;
-    if (LJ_HASFFI && tviscdata(o+i) && lj_lib_toint64(L, o+i, &v, 0) == 1)
-      setnumV(o+i, (lua_Number)v);  /* Integers beyond 2^53 are int64 cdata. */
-    else if (!lj_strscan_numberobj(o+i))
+    if (LJ_HASFFI && tviscdata(o+i) && lj_lib_toint64(L, o+i, &v[i], 0) == 1) {
+      setnumV(o+i, (lua_Number)v[i]);  /* Integers beyond 2^53 are cdata. */
+      cd |= 1 << i;
+    } else if (!lj_strscan_numberobj(o+i)) {
       lj_err_msgv(L, LJ_ERR_FORBAD, what[i], lj_typename(o+i));
+    }
   }
   if (tvisint(o+2) ? intV(o+2) == 0 : numV(o+2) == 0)
     lj_err_msg(L, LJ_ERR_FORSTEP0);
+#if LJ_HASFFI
+  if (cd) meta_for_int64(L, o, v, cd);
+#endif
 #else
   if (!lj_strscan_numberobj(o)) lj_err_msg(L, LJ_ERR_FORINIT);
   if (!lj_strscan_numberobj(o+1)) lj_err_msg(L, LJ_ERR_FORLIM);
