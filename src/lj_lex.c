@@ -196,13 +196,14 @@ static int lex_skipeq(LexState *ls)
 /* Parse a long string or long comment (tv set to NULL). */
 static void lex_longstring(LexState *ls, TValue *tv, int sep)
 {
+  BCLine line = ls->linenumber;  /* For Lua 5.5 error messages. */
   lex_savenext(ls);  /* Skip second '['. */
   if (lex_iseol(ls))  /* Skip initial newline. */
     lex_newline(ls);
   for (;;) {
     switch (ls->c) {
     case LEX_EOF:
-      lj_lex_error(ls, TK_eof, tv ? LJ_ERR_XLSTR : LJ_ERR_XLCOM);
+      lj_lex_error(ls, TK_eof, tv ? LJ_ERR_XLSTR : LJ_ERR_XLCOM, line);
       break;
     case ']':
       if (lex_skipeq(ls) == sep) {
@@ -228,6 +229,105 @@ static void lex_longstring(LexState *ls, TValue *tv, int sep)
   }
 }
 
+#if LJ_55
+/* Escape sequence error like Lua 5.5: add current char to the message. */
+static LJ_NOINLINE void lex_escerror(LexState *ls, ErrMsg em)
+{
+  if (ls->c != LEX_EOF) lex_savenext(ls);
+  lj_lex_error(ls, TK_string, em);
+}
+
+/* Save current char and check for a hexadecimal digit. */
+static uint32_t lex_hexdigit(LexState *ls)
+{
+  lex_savenext(ls);
+  if (!lj_char_isxdigit(ls->c)) lex_escerror(ls, LJ_ERR_XHEXESC);
+  return lj_char_isdigit(ls->c) ? (uint32_t)(ls->c - '0') :
+				   (uint32_t)((ls->c | 0x20) - 'a' + 10);
+}
+
+/* Parse an escape sequence like Lua 5.5. The '\\' is kept in the buffer
+** for error messages and removed afterwards.
+*/
+static void lex_escape(LexState *ls)
+{
+  LexChar c;
+  MSize n;
+  switch (ls->c) {
+  case 'a': c = '\a'; break;
+  case 'b': c = '\b'; break;
+  case 'f': c = '\f'; break;
+  case 'n': c = '\n'; break;
+  case 'r': c = '\r'; break;
+  case 't': c = '\t'; break;
+  case 'v': c = '\v'; break;
+  case '\\': case '\"': case '\'': c = ls->c; break;
+  case 'x':  /* Hexadecimal escape '\xXX'. */
+    c = (LexChar)(lex_hexdigit(ls) << 4);
+    c += (LexChar)lex_hexdigit(ls);
+    ls->sb.w -= 2;  /* Remove 'x' and the first digit. */
+    break;
+  case 'u': {  /* UTF-8 escape '\u{XX...}', up to 2^31-1. */
+    uint32_t r;
+    char buf[8];
+    int k = 8;
+    n = 4;  /* Remove '\\', 'u', '{' and the first digit. */
+    lex_savenext(ls);
+    if (ls->c != '{') lex_escerror(ls, LJ_ERR_XUOPEN);
+    r = lex_hexdigit(ls);
+    while (lex_savenext(ls), lj_char_isxdigit(ls->c)) {
+      n++;
+      if (r > (0x7fffffffu >> 4)) lex_escerror(ls, LJ_ERR_XUTF8ESC);
+      r = (r << 4) + (uint32_t)(lj_char_isdigit(ls->c) ? ls->c - '0' :
+						    (ls->c | 0x20) - 'a' + 10);
+    }
+    if (ls->c != '}') lex_escerror(ls, LJ_ERR_XUCLOSE);
+    lex_next(ls);  /* Skip '}'. */
+    ls->sb.w -= n;
+    if (r < 0x80) {
+      buf[--k] = (char)r;
+    } else {  /* Lua 5.5 encodes up to 6 bytes. */
+      uint32_t mfb = 0x3f;  /* Maximum that fits into the first byte. */
+      do {
+	buf[--k] = (char)(0x80 | (r & 0x3f));
+	r >>= 6;
+	mfb >>= 1;
+      } while (r > mfb);
+      buf[--k] = (char)((~mfb << 1) | r);
+    }
+    for (; k < 8; k++) lex_save(ls, buf[k]);
+    return;
+    }
+  case '\n': case '\r':
+    lex_newline(ls);
+    ls->sb.w--;  /* Remove '\\'. */
+    lex_save(ls, '\n');
+    return;
+  case LEX_EOF:
+    return;  /* Error for unfinished string follows. */
+  case 'z':  /* Skip whitespace. */
+    ls->sb.w--;  /* Remove '\\'. */
+    lex_next(ls);
+    while (lj_char_isspace(ls->c))
+      if (lex_iseol(ls)) lex_newline(ls); else lex_next(ls);
+    return;
+  default:  /* Decimal escape '\ddd'. */
+    if (!lj_char_isdigit(ls->c)) lex_escerror(ls, LJ_ERR_XESC);
+    for (c = 0, n = 0; n < 3 && lj_char_isdigit(ls->c); n++) {
+      c = c*10 + (ls->c - '0');
+      lex_savenext(ls);
+    }
+    if (c > 255) lex_escerror(ls, LJ_ERR_XDECESC);
+    ls->sb.w -= n+1;  /* Remove '\\' and the digits. */
+    lex_save(ls, c);
+    return;
+  }
+  lex_next(ls);
+  ls->sb.w--;  /* Remove '\\'. */
+  lex_save(ls, c);
+}
+#endif
+
 /* Parse a string. */
 static void lex_string(LexState *ls, TValue *tv, LexChar delim)
 {
@@ -241,6 +341,11 @@ static void lex_string(LexState *ls, TValue *tv, LexChar delim)
       lj_lex_error(ls, TK_string, LJ_ERR_XSTR);
       continue;
     case '\\': {
+#if LJ_55
+      lex_savenext(ls);  /* Keep the '\\' for error messages. */
+      lex_escape(ls);
+      continue;
+#else
       LexChar c = lex_next(ls);  /* Skip the '\\'. */
       switch (c) {
       case 'a': c = '\a'; break;
@@ -318,6 +423,7 @@ static void lex_string(LexState *ls, TValue *tv, LexChar delim)
       lex_save(ls, c);
       lex_next(ls);
       continue;
+#endif
       }
     default:
       lex_savenext(ls);
@@ -620,7 +726,7 @@ const char *lj_lex_token2str(LexState *ls, LexToken tok)
   else if (!lj_char_iscntrl(tok))
     return lj_strfmt_pushf(ls->L, "%c", tok);
   else
-    return lj_strfmt_pushf(ls->L, "char(%d)", tok);
+    return lj_strfmt_pushf(ls->L, LJ_55 ? "<\\%d>" : "char(%d)", tok);
 }
 
 /* Lexer error. */
@@ -633,8 +739,15 @@ void lj_lex_error(LexState *ls, LexToken tok, ErrMsg em, ...)
   } else if (tok == TK_name || tok == TK_string || tok == TK_number) {
     lex_save(ls, '\0');
     tokstr = ls->sb.b;
+#if LJ_55
+    tokstr = lj_strfmt_pushf(ls->L, "'%s'", tokstr);
+#endif
   } else {
     tokstr = lj_lex_token2str(ls, tok);
+#if LJ_55
+    if (tok != TK_eof)  /* Lua 5.5 doesn't quote <eof>. */
+      tokstr = lj_strfmt_pushf(ls->L, "'%s'", tokstr);
+#endif
   }
   va_start(argp, em);
   lj_err_lex(ls->L, ls->chunkname, tokstr, ls->linenumber, em, argp);

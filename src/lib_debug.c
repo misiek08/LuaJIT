@@ -165,6 +165,10 @@ LJLIB_CF(debug_getinfo)
       settabsb(L, "istailcall", ar.istailcall);
       settabsi(L, "extraargs", 0);
       break;
+    case 'r':
+      settabsi(L, "ftransfer", 0);
+      settabsi(L, "ntransfer", 0);
+      break;
 #endif
     case 'f': opt_f = 1; break;
     case 'L': opt_L = 1; break;

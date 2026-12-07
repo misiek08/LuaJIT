@@ -1519,6 +1519,9 @@ static MSize gola_new(LexState *ls, GCstr *name, uint8_t info, BCPos pc)
   ls->vstack[vtop].startpc = pc;
   ls->vstack[vtop].slot = (uint8_t)fs->nactvar;
   ls->vstack[vtop].info = info;
+#if LJ_55
+  ls->vstack[vtop].endpc = (BCPos)ls->lastline;  /* Line for messages. */
+#endif
   ls->vtop = vtop+1;
   return vtop;
 }
@@ -1570,8 +1573,14 @@ static void gola_resolve(LexState *ls, FuncScope *bl, MSize idx)
 	if (strref(vg->name) == NAME_CONT) {
 	  lj_lex_error(ls, 0, LJ_ERR_XCSCOPE, strdata(name));
 	} else {
+#if LJ_55
+	  ls->linenumber = ls->lastline;
+	  lj_lex_error(ls, 0, LJ_ERR_XGSCOPE,
+		       strdata(strref(vg->name)), (int)vg->endpc, strdata(name));
+#else
 	  lj_lex_error(ls, 0, LJ_ERR_XGSCOPE,
 		       strdata(strref(vg->name)), strdata(name));
+#endif
 	}
       }
       gola_patch(ls, vg, vl);
@@ -1609,8 +1618,13 @@ static void gola_fixup(LexState *ls, FuncScope *bl)
 	    lj_lex_error(ls, 0, LJ_ERR_XBREAK);
 	  else if (name == NAME_CONT)
 	    lj_lex_error(ls, 0, LJ_ERR_XCONT);
+#if LJ_55
+	  ls->linenumber = ls->lastline;
+	  lj_lex_error(ls, 0, LJ_ERR_XLUNDEF, strdata(name), (int)v->endpc);
+#else
 	  else
 	    lj_lex_error(ls, 0, LJ_ERR_XLUNDEF, strdata(name));
+#endif
 	}
       }
     }
@@ -3185,8 +3199,19 @@ static void parse_label(LexState *ls)
   fs->bl->flags |= FSCOPE_GOLA;
   lj_lex_next(ls);  /* Skip '::'. */
   name = lex_str(ls);
+#if LJ_55
+  {  /* Lua 5.4+ check all visible labels of the function. */
+    VarInfo *v = ls->vstack + fs->vbase, *ve = ls->vstack + ls->vtop;
+    for (; v < ve; v++)
+      if (strref(v->name) == name && gola_islabel(v)) {
+	ls->linenumber = ls->lastline;
+	lj_lex_error(ls, 0, LJ_ERR_XLDUP, strdata(name), (int)v->endpc);
+      }
+  }
+#else
   if (gola_findlabel(ls, name))
     lj_lex_error(ls, 0, LJ_ERR_XLDUP, strdata(name));
+#endif
   idx = gola_new(ls, name, VSTACK_LABEL, fs->pc);
   lex_check(ls, TK_label);
   /* Recursively parse trailing statements: labels and ';'. */
@@ -3576,6 +3601,13 @@ static int parse_stmt(LexState *ls)
     parse_return(ls, 0);
     return 1;  /* Must be last. */
   case TK_break:
+#if LJ_55
+    {  /* Lua 5.4+ check for an enclosing loop first. */
+      FuncScope *bl = ls->fs->bl;
+      while (bl && !(bl->flags & FSCOPE_LOOP)) bl = bl->prev;
+      if (!bl) lj_lex_error(ls, TK_break, LJ_ERR_XBREAK);
+    }
+#endif
     lj_lex_next(ls);
     parse_break(ls);
     return !LJ_52;  /* Must be last in Lua 5.1. */

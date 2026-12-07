@@ -602,7 +602,10 @@ or else of the second operand, like Lua&nbsp;5.3+. The operands no longer
 need the same metamethod.</li>
 <li>A <tt>nil</tt> error object is replaced with
 <tt>"&lt;no error object&gt;"</tt>.</li>
-<li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>
+<li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable. The result
+of <tt>__tostring</tt> must be a string or a number.</li>
+<li>String escapes <tt>\u{XXX}</tt> accept values up to
+2<sup>31</sup>-1 and surrogates, like Lua&nbsp;5.4+.</li>
 <li><tt>string.gmatch(s, pattern [,init])</tt>. <tt>string.gsub()</tt>
 and <tt>string.gmatch()</tt> skip an empty match right after the
 previous match, e.g. <tt>("abc"):gsub("%w*", "-")</tt> is <tt>"-"</tt>.
@@ -623,7 +626,9 @@ appending with <tt>table.insert()</tt>, popping with
 <li><tt>debug.getlocal()</tt> and <tt>debug.setlocal()</tt> number the
 local variables like Lua&nbsp;5.5: internal vararg slots are hidden,
 vararg functions have a <tt>(vararg table)</tt> local and temporaries are
-named <tt>(temporary)</tt>.</li>
+named <tt>(temporary)</tt>. <tt>debug.getinfo()</tt> accepts the
+<tt>"r"</tt> option, but <tt>ftransfer</tt> and <tt>ntransfer</tt> are
+always <tt>0</tt>.</li>
 <li><tt>collectgarbage()</tt> emulates the Lua&nbsp;5.5 options:
 <tt>"generational"</tt> and <tt>"incremental"</tt> return the previous
 mode (initially <tt>"generational"</tt>, like the standalone
@@ -632,7 +637,8 @@ mode (initially <tt>"generational"</tt>, like the standalone
 collector and <tt>"param"</tt> accepts <tt>minormul</tt>,
 <tt>majorminor</tt>, <tt>minormajor</tt> and <tt>stepsize</tt>. These
 parameters and the mode are stored, but have no effect.</li>
-<li>Error messages and tracebacks use the Lua&nbsp;5.5 formats, e.g.
+<li>Error messages and tracebacks use the Lua&nbsp;5.5 formats, also for
+syntax errors, e.g.
 <tt>attempt to call a nil value (global 'f')</tt> or
 <tt>[C]: in function 'string.rep'</tt>.</li>
 </ul>

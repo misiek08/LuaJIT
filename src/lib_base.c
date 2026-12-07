@@ -454,8 +454,25 @@ LJLIB_ASM(tostring)		LJLIB_REC(.)
   cTValue *mo;
   L->top = o+1;  /* Only keep one argument. */
   if (!tvisnil(mo = lj_meta_lookup(L, o, MM_tostring))) {
+#if LJ_55
+    /* Lua 5.5 checks the result and converts numbers. */
+    copyTV(L, L->top+1, o);
+    copyTV(L, L->top, mo);
+    L->top += 2;
+    lua_call(L, 1, 1);
+    o = L->top-1;
+    if (!tvisstr(o)) {
+      if (lua_isnumber(L, -1))  /* Numbers and int64_t cdata. */
+	setstrV(L, o, lj_strfmt_obj(L, o));
+      else
+	lj_err_caller(L, LJ_ERR_PRTOSTR);
+    }
+    copyTV(L, L->base-1-LJ_FR2, o);
+    return FFH_RES(1);
+#else
     copyTV(L, L->base-1-LJ_FR2, mo);  /* Replace callable. */
     return FFH_TAILCALL;
+#endif
   }
   lj_gc_check(L);
   setstrV(L, L->base-1-LJ_FR2, lj_strfmt_obj(L, L->base));
@@ -816,12 +833,18 @@ LJLIB_SET(_VERSION)
 
 #define LJLIB_MODULE_coroutine
 
+#if LJ_55
+#define co_errarg(L)	lj_err_argt(L, 1, LUA_TTHREAD)  /* Lua 5.5 message. */
+#else
+#define co_errarg(L)	lj_err_arg(L, 1, LJ_ERR_NOCORO)
+#endif
+
 LJLIB_CF(coroutine_status)
 {
   const char *s;
   lua_State *co;
   if (!(L->top > L->base && tvisthread(L->base)))
-    lj_err_arg(L, 1, LJ_ERR_NOCORO);
+    co_errarg(L);
   co = threadV(L->base);
   if (co == L) s = "running";
   else if (co->status == LUA_YIELD) s = "suspended";
@@ -875,7 +898,8 @@ static int ffh_resume(lua_State *L, lua_State *co, int wrap)
 {
   if (co->cframe != NULL || co->status > LUA_YIELD ||
       (co->status == LUA_OK && co->top == co->base)) {
-    ErrMsg em = co->cframe ? LJ_ERR_CORUN : LJ_ERR_CODEAD;
+    ErrMsg em = co->cframe ? (LJ_55 ? LJ_ERR_COSUSP : LJ_ERR_CORUN) :
+			     LJ_ERR_CODEAD;
     if (wrap) lj_err_caller(L, em);
     setboolV(L->base-1-LJ_FR2, 0);
     setstrV(L, L->base-LJ_FR2, lj_err_str(L, em));
@@ -891,7 +915,7 @@ static int ffh_resume(lua_State *L, lua_State *co, int wrap)
 LJLIB_ASM(coroutine_resume)
 {
   if (!(L->top > L->base && tvisthread(L->base)))
-    lj_err_arg(L, 1, LJ_ERR_NOCORO);
+    co_errarg(L);
   return ffh_resume(L, threadV(L->base), 0);
 }
 
@@ -965,7 +989,7 @@ LJLIB_CF(coroutine_close)
   else if (L->top == L->base || tvisnil(L->base))
     co = L;  /* Default is the running coroutine. */
   else
-    lj_err_arg(L, 1, LJ_ERR_NOCORO);
+    co_errarg(L);
   status = co->status;
   if (co == mainthread(G(L)))
     lj_err_caller(L, LJ_ERR_COCLOSEM);

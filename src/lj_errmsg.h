@@ -188,14 +188,30 @@ ERRDEF(XMODE,	"attempt to load a %s chunk (mode is " LUA_QS ")")
 #else
 ERRDEF(XMODE,	"attempt to load chunk with wrong mode")
 #endif
+#if LJ_55
+ERRDEF(XNEAR,	"%s near %s")
+#else
 ERRDEF(XNEAR,	"%s near " LUA_QS)
+#endif
 ERRDEF(XLINES,	"chunk has too many lines")
 ERRDEF(XLEVELS,	"chunk has too many syntax levels")
 ERRDEF(XNUMBER,	"malformed number")
+#if LJ_55
+ERRDEF(XLSTR,	"unfinished long string (starting at line %d)")
+ERRDEF(XLCOM,	"unfinished long comment (starting at line %d)")
+#else
 ERRDEF(XLSTR,	"unfinished long string")
 ERRDEF(XLCOM,	"unfinished long comment")
+#endif
 ERRDEF(XSTR,	"unfinished string")
 ERRDEF(XESC,	"invalid escape sequence")
+#if LJ_55
+ERRDEF(XHEXESC,	"hexadecimal digit expected")
+ERRDEF(XDECESC,	"decimal escape too large")
+ERRDEF(XUTF8ESC,	"UTF-8 value too large")
+ERRDEF(XUOPEN,	"missing " LUA_QL("{"))
+ERRDEF(XUCLOSE,	"missing " LUA_QL("}"))
+#endif
 ERRDEF(XLDELIM,	"invalid long string delimiter")
 ERRDEF(XTOKEN,	LUA_QS " expected")
 ERRDEF(XJUMP,	"control structure too long")
@@ -214,11 +230,21 @@ ERRDEF(XSYMBOL,	"unexpected symbol")
 ERRDEF(XDOTS,	"cannot use " LUA_QL("...") " outside a vararg function")
 ERRDEF(XSYNTAX,	"syntax error")
 ERRDEF(XFOR,	LUA_QL("=") " or " LUA_QL("in") " expected")
+#if LJ_55
+ERRDEF(XBREAK,	"break outside loop")
+#else
 ERRDEF(XBREAK,	"no loop to break")
+#endif
 ERRDEF(XCONT,	"no loop to continue")
+#if LJ_55
+ERRDEF(XLUNDEF,	"no visible label " LUA_QS " for <goto> at line %d")
+ERRDEF(XLDUP,	"label " LUA_QS " already defined on line %d")
+ERRDEF(XGSCOPE,	"<goto %s> at line %d jumps into the scope of " LUA_QS)
+#else
 ERRDEF(XLUNDEF,	"undefined label " LUA_QS)
 ERRDEF(XLDUP,	"duplicate label " LUA_QS)
 ERRDEF(XGSCOPE,	"<goto %s> jumps into the scope of local " LUA_QS)
+#endif
 ERRDEF(XCSCOPE,	"<continue> jumps into the scope of local " LUA_QS)
 ERRDEF(XCONSTA,	"attempt to assign to const variable " LUA_QS)
 ERRDEF(XCONSTR,	"attempt to re-declare const variable " LUA_QS)

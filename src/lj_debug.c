@@ -706,6 +706,8 @@ int lj_debug_getinfo(lua_State *L, const char *what, lj_Debug *ar, int ext)
 #if LJ_55
     } else if (*what == 't') {
       if (ext) ar->istailcall = frame ? debug_istailcall(L, frame) : 0;
+    } else if (*what == 'r') {
+      /* Transferred values are only set in hooks. Not supported. */
 #endif
     } else if (*what == 'f') {
       opt_f = 1;
