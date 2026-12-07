@@ -1449,6 +1449,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  beq ->fff_restv
   |  blo ->fff_fallback
   |  round d0, d0
+  ||#if LJ_55
+  |  fmov d1, xzr			// Lua 5.3+ integer result: no -0.
+  |  fadd d0, d0, d1
+  ||#endif
   |  b ->fff_resn
   |.endmacro
   |

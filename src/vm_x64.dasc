@@ -1813,6 +1813,10 @@ static void build_subroutines(BuildCtx *ctx)
   |  jp ->fff_resxmm0
   |  je ->fff_resi
   |.endif
+  ||#if LJ_55
+  |  xorps xmm1, xmm1			// Lua 5.3+ integer result: no -0.
+  |  addsd xmm0, xmm1
+  ||#endif
   |  jmp ->fff_resxmm0
   |.endmacro
   |

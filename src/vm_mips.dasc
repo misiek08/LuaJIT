@@ -1693,6 +1693,20 @@ static void build_subroutines(BuildCtx *ctx)
   |  call_extern
   |.endif
   |.  nop
+  ||#if LJ_55
+  |  // Lua 5.3+ integer result: no -0.
+  |.if FPU
+  |  mtc1 r0, f2
+  |  mtc1 r0, f3
+  |  add.d FRET1, FRET1, f2
+  |.else
+  |  lui TMP0, 0x8000
+  |  bne SFRETHI, TMP0, >1
+  |.  nop
+  |  movz SFRETHI, r0, SFRETLO
+  |1:
+  |.endif
+  ||#endif
   |  b ->fff_resn
   |.  nop
   |.endmacro

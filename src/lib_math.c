@@ -378,7 +378,7 @@ LJLIB_CF(math_tointeger)
   cTValue *o = lj_lib_checkany(L, 1);
   int64_t v;
   if (lj_lib_toint64(L, o, &v, 1) > 0) {
-    if (tvisnumber(o) && !tvisstr(o))
+    if (tvisnumber(o) && !(LJ_55 && tvismzero(o)))
       copyTV(L, L->top-1, o);  /* Keep the number. It's exact. */
     else
       lj_lib_pushint64(L, v);

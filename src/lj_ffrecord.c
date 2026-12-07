@@ -754,12 +754,19 @@ static void LJ_FASTCALL recff_math_round(jit_State *J, RecordFFData *rd)
 #endif
   if (!tref_isinteger(tr)) {  /* Pass through integers unmodified. */
     tr = emitir(IRTN(IR_FPMATH), lj_ir_tonum(J, tr), rd->data);
+#if LJ_55
+    /* Lua 5.3+ integer result: turn -0 into +0. Don't narrow to int here,
+    ** since CONV.num.int(CONV.int.num(x)) folds back to x (which may be -0).
+    */
+    tr = emitir(IRTN(IR_ADD), tr, lj_ir_knum_zero(J));
+#else
     /* Result is integral (or NaN/Inf), but may not fit an int32_t. */
     if (LJ_DUALNUM) {  /* Try to narrow using a guarded conversion to int. */
       lua_Number n = lj_vm_foldfpm(numberVnum(&rd->argv[0]), rd->data);
       if (lj_num2int_ok(n))
 	tr = emitir(IRTGI(IR_CONV), tr, IRCONV_INT_NUM|IRCONV_CHECK);
     }
+#endif
     J->base[0] = tr;
   }
 }

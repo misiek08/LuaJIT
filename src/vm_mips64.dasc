@@ -1738,6 +1738,19 @@ static void build_subroutines(BuildCtx *ctx)
   |  call_extern
   |.  nop
   |.endif
+  ||#if LJ_55
+  |  // Lua 5.3+ integer result: no -0.
+  |.if FPU
+  |  dmtc1 r0, FARG2
+  |  add.d FRET1, FRET1, FARG2
+  |.else
+  |  dsll TMP0, CRET1, 1
+  |  bnez TMP0, >1
+  |.  nop
+  |  move CRET1, r0
+  |1:
+  |.endif
+  ||#endif
   |  b ->fff_resn
   |.  nop
   |.endmacro
