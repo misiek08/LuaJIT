@@ -3160,9 +3160,22 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
       |  cleartp TAB:RA
       |  mov TAB:RB, TAB:RA->metatable
       |  test TAB:RB, TAB:RB
+#if LJ_55
+      |  jz >6				// No metatable?
+      |  test byte TAB:RB->nomm, 1<<MM_eq
+      |  jz >7				// Has __eq?
+      |6:  // Lua 5.3+ also try the __eq metamethod of the 2nd operand.
+      |  mov TAB:RB, RD
+      |  cleartp TAB:RB
+      |  mov TAB:RB, TAB:RB->metatable
+      |  test TAB:RB, TAB:RB
+#endif
       |  jz <2				// No metatable?
       |  test byte TAB:RB->nomm, 1<<MM_eq
       |  jnz <2				// Or 'no __eq' flag set?
+#if LJ_55
+      |7:
+#endif
       if (vk) {
 	|  xor RBd, RBd			// ne = 0
       } else {

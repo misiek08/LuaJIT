@@ -1334,6 +1334,19 @@ LJ_NOINLINE void lj_err_optype_call(lua_State *L, TValue *o)
   lj_err_optype(L, o, LJ_ERR_OPCALL);
 }
 
+/* Error for a too long chain of __call metamethods. */
+LJ_NOINLINE void lj_err_callchain(lua_State *L, TValue *o)
+{
+  const BCIns *pc = cframe_Lpc(L);
+  if (((ptrdiff_t)pc & FRAME_TYPE) != FRAME_LUA) {  /* See above. */
+    setframe_gc(o, obj2gco(L), LJ_TTHREAD);
+    if (LJ_FR2) o++;
+    setframe_pc(o, pc);
+    L->top = L->base = o+1;
+  }
+  lj_err_msg(L, LJ_ERR_CALLCHAIN);
+}
+
 /* Error in context of caller. */
 LJ_NOINLINE void lj_err_callermsg(lua_State *L, const char *msg)
 {

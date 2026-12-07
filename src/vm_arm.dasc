@@ -2943,6 +2943,17 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  // Different tables or userdatas. Need to check __eq metamethod.
     |  // Field metatable must be at same offset for GCtab and GCudata!
     |  ldr TAB:RA, TAB:CARG1->metatable
+#if LJ_55
+    |   mov CARG4, #1-vk		// ne = 0 or 1.
+    |   mov CARG2, CARG1
+    |  cmp TAB:RA, #0
+    |  beq >4			// No metatable?
+    |  ldrb RA, TAB:RA->nomm
+    |  tst RA, #1<<MM_eq
+    |  beq ->vmeta_equal		// 'no __eq' flag not set?
+    |4:  // Lua 5.3+ also try the __eq metamethod of the 2nd operand.
+    |  ldr TAB:RA, TAB:CARG3->metatable
+#endif
     |  cmp TAB:RA, #0
     if (vk) {
       |  beq <2			// No metatable?

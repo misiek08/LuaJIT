@@ -3339,6 +3339,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  // Different tables or userdatas. Need to check __eq metamethod.
     |  // Field metatable must be at same offset for GCtab and GCudata!
     |  lw TAB:TMP1, TAB:SFARG1LO->metatable
+#if LJ_55
+    |  beqz TAB:TMP1, >2		// No metatable?
+    |.  nop
+    |  lbu TMP1, TAB:TMP1->nomm
+    |  andi TMP1, TMP1, 1<<MM_eq
+    |  beqz TMP1, ->vmeta_equal		// Has __eq?
+    |.  li TMP0, 1-vk			// ne = 0 or 1.
+    |2:  // Lua 5.3+ also try the __eq metamethod of the 2nd operand.
+    |  lw TAB:TMP1, TAB:SFARG2LO->metatable
+#endif
     |  beqz TAB:TMP1, >1		// No metatable?
     |.  nop
     |  lbu TMP1, TAB:TMP1->nomm

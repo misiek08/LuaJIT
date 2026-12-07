@@ -3738,10 +3738,22 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  lwz TAB:TMP2, TAB:CARG2->metatable
     |   li CARG4, 1-vk			// ne = 0 or 1.
     |  cmplwi TAB:TMP2, 0
+#if LJ_55
+    |  beq >3				// No metatable?
+    |  lbz TMP2, TAB:TMP2->nomm
+    |  andix. TMP2, TMP2, 1<<MM_eq
+    |  beq >4				// Has __eq?
+    |3:  // Lua 5.3+ also try the __eq metamethod of the 2nd operand.
+    |  lwz TAB:TMP2, TAB:CARG3->metatable
+    |  cmplwi TAB:TMP2, 0
+#endif
     |  beq <1				// No metatable?
     |  lbz TMP2, TAB:TMP2->nomm
     |  andix. TMP2, TMP2, 1<<MM_eq
     |  bne <1				// Or 'no __eq' flag set?
+#if LJ_55
+    |4:
+#endif
     |  mr PC, SAVE1			// Restore old PC.
     |  b ->vmeta_equal			// Handle __eq metamethod.
     break;

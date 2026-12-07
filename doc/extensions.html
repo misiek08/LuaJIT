@@ -469,6 +469,8 @@ when an error is thrown. Tail calls are disabled in their scope.</li>
 coroutine on errors.</li>
 <li><tt>warn()</tt>. Warnings are off by default, use
 <tt>warn("@on")</tt>.</li>
+<li>A <tt>__call</tt> metamethod may be a callable object itself, up to
+15&nbsp;levels deep.</li>
 <li><tt>collectgarbage("incremental"|"generational")</tt>. LuaJIT is always
 incremental. With <tt>LUAJIT_ENABLE_LUA55COMPAT</tt>, the requested mode
 is remembered and the previous mode is returned.</li>
@@ -590,6 +592,9 @@ saturated, e.g. <tt>string.sub(s, 2, math.maxinteger)</tt>.
 &plusmn;2<sup>53</sup> unchanged.</li>
 <li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
 <li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
+<li>Equality comparisons call the <tt>__eq</tt> metamethod of the first
+or else of the second operand, like Lua&nbsp;5.3+. The operands no longer
+need the same metamethod.</li>
 <li>A <tt>nil</tt> error object is replaced with
 <tt>"&lt;no error object&gt;"</tt>.</li>
 <li><tt>tostring()</tt> uses <tt>__name</tt> from the metatable.</li>

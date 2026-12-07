@@ -1076,6 +1076,33 @@ static void tbcstub_init(lua_State *L, GCtab *env)
   L->top--;
 }
 
+/* Get the __call metamethod of a value. Upvalue of the stub below. */
+static int callstub_callmm(lua_State *L)
+{
+  if (L->top <= L->base) return 0;
+  copyTV(L, L->top, lj_meta_lookup(L, L->base, MM_call));
+  L->top++;
+  return 1;
+}
+
+/* Create the Lua stub, which calls the __call metamethod of its first
+** argument with all arguments. lj_meta_call() uses it for a chain of
+** __call metamethods.
+*/
+static void callstub_init(lua_State *L)
+{
+  static const char src[] =
+    "local callmm = ...\n"
+    "return function(o, ...) return callmm(o)(o, ...) end\n";
+  if (luaL_loadbuffer(L, src, sizeof(src)-1, "=?") == LUA_OK) {
+    lua_pushcfunction(L, callstub_callmm);
+    lua_call(L, 1, 1);
+    if (tvisfunc(L->top-1))
+      setgcref(G(L)->gcroot[GCROOT_CALLSTUB], obj2gco(funcV(L->top-1)));
+  }
+  L->top--;
+}
+
 LUALIB_API int luaopen_base(lua_State *L)
 {
   /* NOBARRIER: Table and value are the same. */
@@ -1094,6 +1121,7 @@ LUALIB_API int luaopen_base(lua_State *L)
 #endif
   LJ_LIB_REG(L, LUA_COLIBNAME, coroutine);
   tbcstub_init(L, env);
+  callstub_init(L);
   return 2;
 }
 

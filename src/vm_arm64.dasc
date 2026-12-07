@@ -2531,6 +2531,16 @@ static void build_ins(BuildCtx *ctx, BCOp op, int defop)
     |  // Field metatable must be at same offset for GCtab and GCudata!
     |  and TAB:CARG2, CARG1, #LJ_GCVMASK
     |  ldr TAB:TMP2, TAB:CARG2->metatable
+#if LJ_55
+    |   mov CARG4, #1-vk		// ne = 0 or 1.
+    |  cbz TAB:TMP2, >3		// No metatable?
+    |  ldrb TMP1w, TAB:TMP2->nomm
+    |  tbnz TMP1w, #MM_eq, >3	// 'no __eq' flag set?
+    |  b ->vmeta_equal
+    |3:  // Lua 5.3+ also try the __eq metamethod of the 2nd operand.
+    |  and TAB:TMP2, CARG3, #LJ_GCVMASK
+    |  ldr TAB:TMP2, TAB:TMP2->metatable
+#endif
     if (vk) {
       |  cbz TAB:TMP2, <1		// No metatable?
       |  ldrb TMP1w, TAB:TMP2->nomm

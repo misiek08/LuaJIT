@@ -1392,6 +1392,17 @@ static void rec_mm_equal(jit_State *J, RecordIndex *ix, int op)
 {
   ix->tab = ix->val;
   copyTV(J->L, &ix->tabv, &ix->valv);
+#if LJ_55
+  /* Lua 5.3+ use __eq of the 1st or else of the 2nd operand. */
+  if (lj_record_mm_lookup(J, ix, MM_eq)) {
+    rec_mm_callcomp(J, ix, op);
+  } else {
+    ix->tab = ix->key;
+    copyTV(J->L, &ix->tabv, &ix->keyv);
+    if (lj_record_mm_lookup(J, ix, MM_eq))
+      rec_mm_callcomp(J, ix, op);
+  }
+#else
   if (lj_record_mm_lookup(J, ix, MM_eq)) {  /* Lookup mm on 1st operand. */
     cTValue *bv;
     TRef mo1 = ix->mobj;
@@ -1414,6 +1425,7 @@ static void rec_mm_equal(jit_State *J, RecordIndex *ix, int op)
     }
     rec_mm_callcomp(J, ix, op);
   }
+#endif
 }
 
 /* Record call to ordered comparison metamethods (for arbitrary objects). */

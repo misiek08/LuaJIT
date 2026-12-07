@@ -69,6 +69,7 @@ ERRDEF(FORSTEP,	LUA_QL("for") " step must be a number")
 ERRDEF(VARGN,	"vararg table has no proper " LUA_QL("n"))
 ERRDEF(FORSTEP0,	LUA_QL("for") " step is zero")
 ERRDEF(FORBAD,	"bad " LUA_QL("for") " %s (number expected, got %s)")
+ERRDEF(CALLCHAIN,	LUA_QL("__call") " chain too long")
 #if LJ_55
 ERRDEF(FORBIG,	LUA_QL("for") " loop value beyond 2^53")
 #endif

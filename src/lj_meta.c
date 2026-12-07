@@ -571,14 +571,20 @@ TValue *lj_meta_equal(lua_State *L, GCobj *o1, GCobj *o2, int ne)
 {
   /* Field metatable must be at same offset for GCtab and GCudata! */
   cTValue *mo = lj_meta_fast(L, tabref(o1->gch.metatable), MM_eq);
+#if LJ_55
+  /* Lua 5.3+ use __eq of the 1st or else of the 2nd operand. */
+  if (!mo) mo = lj_meta_fast(L, tabref(o2->gch.metatable), MM_eq);
+#endif
   if (mo) {
     TValue *top;
     uint32_t it;
+#if !LJ_55
     if (tabref(o1->gch.metatable) != tabref(o2->gch.metatable)) {
       cTValue *mo2 = lj_meta_fast(L, tabref(o2->gch.metatable), MM_eq);
       if (mo2 == NULL || !lj_obj_equal(mo, mo2))
 	return (TValue *)(intptr_t)ne;
     }
+#endif
     top = curr_top(L);
     setcont(top++, ne ? lj_cont_condf : lj_cont_condt);
     if (LJ_FR2) setnilV(top++);
@@ -840,13 +846,35 @@ void lj_meta_istype(lua_State *L, BCReg ra, BCReg tp)
 void lj_meta_call(lua_State *L, TValue *func, TValue *top)
 {
   cTValue *mo = lj_meta_lookup(L, func, MM_call);
-  TValue *p;
+  TValue *p, stub;
   if (!tvisfunc(mo)) {
+    /* Like Lua 5.3+, resolve a chain of up to 15 __call metamethods. The
+    ** VMs only handle one: call a stub, which calls the __call metamethod
+    ** of its first argument (mo) with all arguments. See lib_base.c.
+    */
+    cTValue *o = mo, *bad = func;
+    int n = 1;
+    while (!tvisnil(o)) {
+      if (tvisfunc(o)) {
+	GCobj *fn = gcref(G(L)->gcroot[GCROOT_CALLSTUB]);
+	if (!fn) break;
+	setfuncV(L, &stub, gco2func(fn));
+	mo = &stub;
+	goto docall;
+      }
+      bad = o;
+      o = lj_meta_lookup(L, o, MM_call);
+      if (!tvisnil(o) && ++n > 15)
+	lj_err_callchain(L, func);
+    }
 #if LJ_55
-    if (!tvisnil(mo)) copyTV(L, func, mo);  /* Report non-callable __call. */
+    copyTV(L, func, bad);  /* Report the non-callable object. */
+#else
+    UNUSED(bad);
 #endif
     lj_err_optype_call(L, func);
   }
+docall:
   for (p = top; p > func+2*LJ_FR2; p--) copyTV(L, p, p-1);
   if (LJ_FR2) copyTV(L, func+2, func);
   copyTV(L, func, mo);

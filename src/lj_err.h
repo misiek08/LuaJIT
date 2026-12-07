@@ -46,6 +46,7 @@ LJ_FUNC_NORET void lj_err_comp(lua_State *L, cTValue *o1, cTValue *o2);
 LJ_FUNC_NORET void lj_err_nointrep(lua_State *L, cTValue *o);
 #endif
 LJ_FUNC_NORET void lj_err_optype_call(lua_State *L, TValue *o);
+LJ_FUNC_NORET void lj_err_callchain(lua_State *L, TValue *o);
 LJ_FUNC_NORET void lj_err_callermsg(lua_State *L, const char *msg);
 LJ_FUNC_NORET void lj_err_callerv(lua_State *L, ErrMsg em, ...);
 LJ_FUNC_NORET void lj_err_caller(lua_State *L, ErrMsg em);
