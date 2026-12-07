@@ -233,6 +233,20 @@ size_t lj_gc_separateudata(global_State *g, int all)
 
 /* -- Propagation phase --------------------------------------------------- */
 
+#if LJ_55
+/* Check whether a key of a weak table is not about to be collected. */
+static int gc_keyalive(cTValue *k)
+{
+  if (!tvisgcv(k) || tvisstr(k))
+    return 1;  /* Strings cannot be used as weak references. */
+#if LJ_HASFFI
+  if (tviscdata(k) && cdataV(k)->ctypeid == CTID_INT64)
+    return 1;  /* Neither can Lua 5.3+ integers (int64_t cdata). */
+#endif
+  return !iswhite(gcV(k));
+}
+#endif
+
 /* Traverse a table. */
 static int gc_traverse_tab(global_State *g, GCtab *t)
 {
@@ -277,6 +291,10 @@ static int gc_traverse_tab(global_State *g, GCtab *t)
       if (!tvisnil(&n->val)) {  /* Mark non-empty slot. */
 	lj_assertG(!tvisnil(&n->key), "mark of nil key in non-empty slot");
 	if (!(weak & LJ_GC_WEAKKEY)) gc_marktv(g, &n->key);
+#if LJ_55
+	/* Lua 5.2+ ephemeron table: only mark values with live keys. */
+	if (weak == LJ_GC_WEAKKEY && !gc_keyalive(&n->key)) continue;
+#endif
 	if (!(weak & LJ_GC_WEAKVAL)) gc_marktv(g, &n->val);
       }
     }
@@ -539,6 +557,38 @@ static int gc_mayclear(cTValue *o, int val)
   return 0;  /* Cannot clear. */
 }
 
+#if LJ_55
+/* Mark the values of ephemeron tables with live keys, until there are
+** no more. Returns the size of the marked objects.
+*/
+static size_t gc_converge_ephemerons(global_State *g)
+{
+  size_t m = 0;
+  for (;;) {
+    GCobj *o = gcref(g->gc.weak);
+    int changed = 0;
+    while (o) {
+      GCtab *t = gco2tab(o);
+      if ((t->marked & LJ_GC_WEAK) == LJ_GC_WEAKKEY && t->hmask > 0) {
+	Node *node = noderef(t->node);
+	MSize i, hmask = t->hmask;
+	for (i = 0; i <= hmask; i++) {
+	  Node *n = &node[i];
+	  if (tviswhite(&n->val) && !tvisnil(&n->val) &&
+	      gc_keyalive(&n->key)) {
+	    gc_marktv(g, &n->val);
+	    changed = 1;
+	  }
+	}
+      }
+      o = gcref(t->gclist);
+    }
+    if (!changed) return m;
+    m += gc_propagate_gray(g);
+  }
+}
+#endif
+
 /* Clear collected entries from weak tables. */
 static void gc_clearweak(global_State *g, GCobj *o)
 {
@@ -758,6 +808,9 @@ static void atomic(global_State *g, lua_State *L)
   setgcrefr(g->gc.gray, g->gc.grayagain);  /* Empty the 2nd chance list. */
   setgcrefnull(g->gc.grayagain);
   gc_propagate_gray(g);  /* Propagate it. */
+#if LJ_55
+  gc_converge_ephemerons(g);
+#endif
 
   udsize = lj_gc_separateudata(g, 0);  /* Separate userdata to be finalized. */
 #if LJ_52
@@ -766,6 +819,9 @@ static void atomic(global_State *g, lua_State *L)
 #endif
   gc_mark_mmudata(g);  /* Mark them. */
   udsize += gc_propagate_gray(g);  /* And propagate the marks. */
+#if LJ_55
+  udsize += gc_converge_ephemerons(g);
+#endif
 
   /* All marking done, clear weak tables. */
   gc_clearweak(g, gcref(g->gc.weak));

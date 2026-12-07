@@ -596,6 +596,9 @@ cdata and hexadecimal integer strings wrap around.
 <tt>math.random()</tt> needs integer arguments and
 <tt>math.random(0)</tt> returns a random 64&nbsp;bit integer.</li>
 <li><tt>ipairs()</tt> respects <tt>__index</tt>.</li>
+<li>Tables with weak keys are ephemeron tables, like Lua&nbsp;5.2+: a
+value is only marked, if its key is reachable from elsewhere. E.g. an
+entry <tt>t[k] = {k}</tt> no longer keeps <tt>k</tt> alive.</li>
 <li><tt>__le</tt> is not emulated with <tt>__lt</tt>.</li>
 <li>Equality comparisons call the <tt>__eq</tt> metamethod of the first
 or else of the second operand, like Lua&nbsp;5.3+. The operands no longer
